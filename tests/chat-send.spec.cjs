@@ -4,7 +4,7 @@ const { test, expect } = require('@playwright/test');
 
 const scriptPath = path.join(__dirname, '..', 'twitch-chat.user.js');
 const source = fs.readFileSync(scriptPath, 'utf8');
-const testSource = source.replace(/\\s+boot\\(\\);\\s*\\}\\)\\(\\);\\s*$/, '\n    globalThis.__tmTestApi = { sendChatMessage, clearChatInput, insertChatText, waitForStableEditorText };\n})();');
+const testSource = source.replace('    boot();\n})();', '    globalThis.__tmTestApi = { sendChatMessage, clearChatInput, insertChatText, waitForStableEditorText };\n})();');
 
 if (testSource === source) {
     throw new Error('Could not expose chat sender for browser tests.');
