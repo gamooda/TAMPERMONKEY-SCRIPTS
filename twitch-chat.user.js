@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.10
+// @version      13.11
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -1214,35 +1214,68 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             input.dispatchEvent(new Event('input', { bubbles: true }));
         }
     }
+    async function waitForStableEditorText(input, expected, stableMs = 180, timeoutMs = 420) {
+        const target = normalizeEditorText(expected);
+        const started = Date.now();
+        let stableSince = 0;
+        while (Date.now() - started < timeoutMs) {
+            if (!input?.isConnected) return false;
+            if (getEditorText(input) === target) {
+                if (!stableSince) stableSince = Date.now();
+                if (Date.now() - stableSince >= stableMs) return true;
+            } else {
+                stableSince = 0;
+            }
+            await waitMs(40);
+        }
+        return getEditorText(input) === target && stableSince > 0 && Date.now() - stableSince >= stableMs;
+    }
     async function clearChatInput(input, source = 'auto') {
         const before = getEditorText(input);
         input.focus({ preventScroll: true });
-        try {
-            selectEditorContents(input);
-            document.execCommand('selectAll', false, null);
-            selectEditorContents(input);
-            document.execCommand('delete', false, null);
-        } catch (error) {
-            debugLog('input.clear.execCommand-error', { source, error: String(error?.message || error) });
-        }
-        await waitMs(80);
-        let after = getEditorText(input);
-        if (after.length && (input.isContentEditable || input.getAttribute('contenteditable') === 'true')) {
+        let cleared = false;
+        let after = before;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            if (!input.isConnected) break;
             try {
-                input.replaceChildren();
-                dispatchEditorInput(input, 'deleteContentBackward');
+                selectEditorContents(input);
+                document.execCommand('selectAll', false, null);
+                selectEditorContents(input);
+                document.execCommand('delete', false, null);
             } catch (error) {
-                debugLog('input.clear.dom-fallback-error', { source, error: String(error?.message || error) });
+                debugLog('input.clear.execCommand-error', { source, attempt, error: String(error?.message || error) });
             }
             await waitMs(80);
             after = getEditorText(input);
+            if (after.length && (input.isContentEditable || input.getAttribute('contenteditable') === 'true')) {
+                try {
+                    input.replaceChildren();
+                    dispatchEditorInput(input, 'deleteContentBackward');
+                } catch (error) {
+                    debugLog('input.clear.dom-fallback-error', { source, attempt, error: String(error?.message || error) });
+                }
+                await waitMs(80);
+                after = getEditorText(input);
+            }
+            if (await waitForStableEditorText(input, '', 180, 420)) {
+                cleared = true;
+                after = '';
+                break;
+            }
+            debugLog('input.clear.retry', { source, attempt, remainingLength: getEditorText(input).length });
         }
-        const cleared = after.length === 0;
         debugLog('input.clear', { source, beforeLength: before.length, afterLength: after.length, cleared, editor: getEditorInfo(input) });
         return cleared;
     }
     async function insertChatText(input, text, source = 'auto') {
         const expected = normalizeEditorText(text);
+        if (getEditorText(input).length !== 0 || !(await waitForStableEditorText(input, '', 120, 360))) {
+            const cleared = await clearChatInput(input, source + ':pre-paste');
+            if (!cleared) {
+                debugLog('input.paste-aborted-not-empty', { source, actualLength: getEditorText(input).length });
+                return { ok: false, method: 'none', message: 'Поле чата не пустое. Вставка отменена, чтобы не склеивать сообщения.' };
+            }
+        }
         input.focus({ preventScroll: true });
         let pasteDispatched = false;
         try {
@@ -1344,6 +1377,20 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) {
                 debugLog('send.button-disabled', { source, editor: getEditorInfo(input), buttonText: button.innerText, buttonClass: button.className });
                 return { ok: false, restriction: { type: 'sendbutton', message: 'Кнопка отправки Twitch осталась отключённой после вставки.' } };
+            }
+            const expectedText = normalizeEditorText(finalText);
+            let stableTextReady = await waitForStableEditorText(input, expectedText, 180, 520);
+            if (!stableTextReady) {
+                debugLog('send.pre-dispatch-text-changed', { source, expectedLength: expectedText.length, actualLength: getEditorText(input).length });
+                const retryCleared = await clearChatInput(input, source + ':pre-send-retry');
+                if (retryCleared) {
+                    const retryInsertion = await insertChatText(input, finalText, source + ':pre-send-retry');
+                    stableTextReady = retryInsertion.ok && await waitForStableEditorText(input, expectedText, 180, 520);
+                }
+            }
+            if (!stableTextReady || getEditorText(input) !== expectedText) {
+                debugLog('send.aborted-text-mismatch', { source, expectedLength: expectedText.length, actualLength: getEditorText(input).length });
+                return { ok: false, restriction: { type: 'input-mismatch', message: 'Содержимое поля чата изменилось перед отправкой. Сообщение не отправлено.' } };
             }
             let sendMethod = 'enter-key';
             if (button) {
