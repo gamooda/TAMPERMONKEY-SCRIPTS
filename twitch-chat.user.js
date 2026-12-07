@@ -893,8 +893,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     function findChatInput() {
         const root = document.querySelector('div[data-a-target="chat-input"]');
         if (!root) return null;
-        if (root.matches('[contenteditable="true"], [role="textbox"]')) return root;
-        return root.querySelector('[contenteditable="true"], [role="textbox"]') || root;
+        if (root.matches('[contenteditable="true"]')) return root;
+        return root.querySelector('[contenteditable="true"]') || (root.matches('[role="textbox"]') ? root : root.querySelector('[role="textbox"]')) || root;
     }
     function findSendButton() {
         return document.querySelector('button[data-a-target="chat-send-button"]');
@@ -998,72 +998,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         return getSettings().cleanHiddenChars
             ? value.replace(/[\u200B\u200C\u2060\uFEFF]/g, '').replace(/\u200D{2,}$/g, '').trim()
             : value.trim();
-    }
-    function isKickElementVisible(element) {
-        if (!element || !element.isConnected || !element.getClientRects().length) return false;
-        const rect = element.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return false;
-        let current = element;
-        while (current && current !== document.documentElement) {
-            const style = window.getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
-            current = current.parentElement;
-        }
-        return true;
-    }
-    function findVisibleKickElement(selector) {
-        return Array.from(document.querySelectorAll(selector)).find(isKickElementVisible) || null;
-    }
-    function getKickInputText(input) {
-        return String(input?.innerText || input?.textContent || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-    }
-    function kickInputHasContent(input) {
-        return !!getKickInputText(input) || !!input?.querySelector('img, [data-emote-name], [data-lexical-decorator="true"]');
-    }
-    function selectKickInput(input) {
-        input.focus({ preventScroll: true });
-        const selection = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(input);
-        selection.removeAllRanges();
-        selection.addRange(range);
-    }
-    async function clearKickChatInput(input) {
-        input.focus({ preventScroll: true });
-        const selection = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(input);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        try { document.execCommand('selectAll', false, null); } catch {}
-        try { document.execCommand('delete', false, null); } catch {}
-        input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true, composed: true }));
-        input.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true, composed: true }));
-        await new Promise(resolve => setTimeout(resolve, 120));
-        return !kickInputHasContent(input);
-    }
-    async function sendKickChatMessage(input, text) {
-        try {
-            const cleared = await clearKickChatInput(input);
-            if (!cleared) return { ok: false, restriction: { type: 'input', message: 'Kick не очистил поле ввода. Сообщение не отправлено.' } };
-            input.focus({ preventScroll: true });
-            const selection = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(input);
-            range.collapse(false);
-            selection.removeAllRanges();
-            selection.addRange(range);
-            document.execCommand('insertText', false, text);
-            await new Promise(resolve => setTimeout(resolve, 180));
-            if (!kickInputHasContent(input)) return { ok: false, restriction: { type: 'input', message: 'Kick не подтвердил ввод сообщения. Отправка отменена.' } };
-            const button = findSendButton();
-            if (!button) return { ok: false, restriction: { type: 'sendbutton', message: 'Кнопка #send-message-button не найдена. Проверьте, что чат открыт.' } };
-            if (button.disabled || button.getAttribute('aria-disabled') === 'true') return { ok: false, restriction: { type: 'sendbutton', message: 'Кнопка отправки Kick сейчас отключена.' } };
-            button.click();
-            return { ok: true };
-        } catch (error) {
-            return { ok: false, restriction: { type: 'send', message: 'Ошибка при отправке в Kick: ' + String(error?.message || error) } };
-        }
     }
     function normalizeEditorText(value) {
         return String(value || '').replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').replace(/\n+$/g, '');
