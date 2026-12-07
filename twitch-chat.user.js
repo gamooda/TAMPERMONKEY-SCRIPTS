@@ -1,14 +1,12 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.4
-// @description  Unified chat automation, message history and native emote picker for Twitch and Kick
+// @version      13.5
+// @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @icon         https://static.twitchcdn.net/assets/favicon-32-e29e246c157142c94346.png
 // @match        https://www.twitch.tv/*
-// @match        https://kick.com/*
-// @match        https://www.kick.com/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -16,11 +14,19 @@
 (function () {
     'use strict';
     const STORAGE_KEY = 'tm-autochat-v10'; const MAX_CHARS = 500; const HOLD_SEND_MS = 1000;
-    function getPlatform() {
-        return /(^|\.)kick\.com$/i.test(location.hostname) ? 'kick' : 'twitch';
+    const DEBUG_ENABLED = true;
+    let debugSequence = 0;
+    function debugLog(event, details = {}) {
+        if (!DEBUG_ENABLED) return;
+        try {
+            console.info('[TM AutoChat][' + (++debugSequence) + '][' + new Date().toISOString() + '] ' + event, details);
+        } catch {}
     }
-    function getPlatformLabel(platform) {
-        return platform === 'kick' ? 'KICK' : 'TWITCH';
+    function getPlatform() {
+        return 'twitch';
+    }
+    function getPlatformLabel() {
+        return 'TWITCH';
     }
     function getHistoryChannelKey(channel) {
         return (channel?.platform === 'kick' ? 'kick' : 'twitch') + ':' + (channel?.name || 'unknown');
@@ -30,23 +36,19 @@
         if (!Array.isArray(data.history)) data.history = [];
         data.history.forEach(entry => {
             if (!entry || typeof entry !== 'object') return;
-            if (entry.channel && typeof entry.channel === 'object') {
-                if (!['twitch', 'kick'].includes(entry.channel.platform)) entry.channel.platform = fallbackPlatform;
-            }
+            if (entry.channel && typeof entry.channel === 'object') entry.channel.platform = 'twitch';
             if (!Array.isArray(entry.pinnedIn)) entry.pinnedIn = [];
-            const platform = entry.channel?.platform === 'kick' ? 'kick' : 'twitch';
             entry.pinnedIn = entry.pinnedIn.map(pin => {
-                if (['all', 'unknown', 'all-pastes'].includes(pin) || String(pin).includes(':')) return pin;
-                return platform + ':' + pin;
+                if (['all', 'unknown', 'all-pastes'].includes(pin)) return pin;
+                return 'twitch:' + String(pin).replace(/^(twitch|kick):/, '');
             });
         });
         return data;
     }
     function getHistoryIdentity(entry) {
         const channel = entry?.channel || {};
-        const platform = channel.platform === 'kick' ? 'kick' : 'twitch';
         const name = channel.name || 'unknown';
-        return JSON.stringify([platform, name, entry?.variants || [entry?.text || '']]);
+        return JSON.stringify(['twitch', name, entry?.variants || [entry?.text || '']]);
     }
     function loadData() {
         let localData = {};
@@ -889,30 +891,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             : `<span style="width:${size}px;height:${size}px;border-radius:50%;background:${background};color:#111;display:inline-flex;align-items:center;justify-content:center;font-size:${Math.max(9,Math.floor(size*.58))}px;font-weight:800;flex-shrink:0;">${initials}</span>`;
     }
     function findChatInput() {
-        if (getPlatform() === 'kick') {
-            const selectors = [
-                '#chat-input[contenteditable="true"]',
-                '[data-testid="chat-input"][contenteditable="true"]',
-                '#chat-input-wrapper [contenteditable="true"]',
-                '.editor-input[contenteditable="true"]',
-                '[contenteditable="true"][data-lexical-editor="true"]',
-                '[contenteditable="true"][role="textbox"]',
-                '#chat-input',
-                '[data-testid="chat-input"]'
-            ];
-            for (const selector of selectors) {
-                const input = findVisibleKickElement(selector);
-                if (input && input.getAttribute('contenteditable') !== 'false' && input.getAttribute('aria-disabled') !== 'true') return input;
-            }
-            return null;
-        }
-        return document.querySelector('div[data-a-target="chat-input"]');
+        const root = document.querySelector('div[data-a-target="chat-input"]');
+        if (!root) return null;
+        if (root.matches('[contenteditable="true"], [role="textbox"]')) return root;
+        return root.querySelector('[contenteditable="true"], [role="textbox"]') || root;
     }
     function findSendButton() {
-        if (getPlatform() === 'kick') {
-            const buttons = Array.from(document.querySelectorAll('button#send-message-button'));
-            return buttons.find(button => isKickElementVisible(button)) || null;
-        }
         return document.querySelector('button[data-a-target="chat-send-button"]');
     }
     let kickChannelSettings = { slug: '', username: '', avatar: '', followersMode: false, subscribersMode: false, slowMode: false, messageInterval: 0 };
@@ -940,23 +924,11 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         } catch {}
     }
     function getChatRestriction() {
-        if (getPlatform() === 'kick') {
-            const input = findChatInput();
-            const chatArea = input?.closest('.flex.grow.flex-col.gap-2') || input?.closest('.relative') || input?.parentElement?.parentElement || document.body;
-            const restrictionText = chatArea?.querySelector('div[class*="pointer-events-none"]')?.innerText || chatArea?.innerText || '';
-            const text = restrictionText.toLowerCase();
-            if (/timed out from chat|you are timed out|временно отстранен/.test(text)) return { type: 'timeout', message: 'Вы временно отстранены от чата Kick' };
-            if (/banned from chat|you are banned|заблокирован в чате/.test(text)) return { type: 'ban', message: 'Вы заблокированы в чате Kick' };
-            if (input && (input.getAttribute('contenteditable') === 'false' || input.getAttribute('aria-disabled') === 'true')) {
-                if (kickChannelSettings.subscribersMode) return { type: 'subscribers', message: 'Для отправки сообщений требуется подписка на канал Kick' };
-                if (kickChannelSettings.followersMode) return { type: 'followers', message: 'Для отправки сообщений нужно подписаться на канал Kick' };
-                return { type: 'restricted', message: 'Поле ввода чата Kick отключено' };
-            }
-            return null;
-        }
-        const chatArea = document.querySelector('.chat-input') || document.querySelector('[data-a-target="chat-input"]')?.closest('.chat-input') || document.querySelector('.chat-room') || document.body; const allText = (chatArea.innerText || '').toLowerCase();
+        const chatArea = document.querySelector('.chat-input') || document.querySelector('[data-a-target="chat-input"]')?.closest('.chat-input') || document.querySelector('.chat-room') || document.body;
+        const allText = (chatArea.innerText || '').toLowerCase();
         if (/временно отстранен|отстранены от чата|временно отстранить/.test(allText)) {
-            const timeMatch = allText.match(/через\s+(\d+)\s*минут[уы]?\s*(\d+)?\s*секунд?/i) || allText.match(/через\s+(\d+)\s*секунд/i); let remaining = '';
+            const timeMatch = allText.match(/через\s+(\d+)\s*минут[уы]?\s*(\d+)?\s*секунд?/i) || allText.match(/через\s+(\d+)\s*секунд/i);
+            let remaining = '';
             if (timeMatch) {
                 remaining = timeMatch[2] !== undefined ? `${timeMatch[1]} мин ${timeMatch[2]} сек` : (timeMatch[0].includes('секунд') ? `${timeMatch[1]} сек` : `${timeMatch[1]} мин`);
             }
@@ -967,11 +939,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         return null;
     }
     function getFollowersOnlyInfo() {
-        if (getPlatform() === 'kick') {
-            if (kickChannelSettings.subscribersMode) return 'subscribers';
-            if (kickChannelSettings.followersMode) return 'followers';
-            return false;
-        }
         const patterns = [
             /чат\s+только\s+для\s+(?:фолловеров|подписчиков)/i,
             /только\s+(?:фолловеры|подписчики)\b.{0,120}(?:чат|писать|отправлять сообщения|общаться)/i,
@@ -1020,7 +987,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         return false;
     }
     function getSlowModeInfo() {
-        if (getPlatform() === 'kick') return kickChannelSettings.slowMode ? kickChannelSettings.messageInterval : 0;
         const chatArea = document.querySelector('.chat-room') || document.querySelector('[data-test-selector="chat-room-component-layout"]') || document.body; const text = (chatArea.innerText || ''); const ruMatch = text.match(/медленный режим[^0-9]*(\d+)\s*секунд/i);
         if (ruMatch) return parseInt(ruMatch[1], 10);
         const enMatch = text.match(/slow mode[^0-9]*(\d+)\s*second/i);
@@ -1099,46 +1065,225 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             return { ok: false, restriction: { type: 'send', message: 'Ошибка при отправке в Kick: ' + String(error?.message || error) } };
         }
     }
-    function clearChatInput(input) {
-        input.focus();
+    function normalizeEditorText(value) {
+        return String(value || '').replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').replace(/\n+$/g, '');
+    }
+    function getEditorText(input) {
+        if (!input) return '';
+        const value = typeof input.value === 'string' ? input.value : (input.innerText ?? input.textContent ?? '');
+        return normalizeEditorText(value);
+    }
+    function getEditorInfo(input) {
+        if (!input) return null;
+        const rect = input.getBoundingClientRect();
+        return {
+            tag: input.tagName,
+            role: input.getAttribute('role'),
+            contenteditable: input.getAttribute('contenteditable'),
+            dataTarget: input.getAttribute('data-a-target'),
+            className: String(input.className || '').slice(0, 180),
+            connected: input.isConnected,
+            visible: !!input.getClientRects().length && rect.width > 0 && rect.height > 0,
+            textLength: getEditorText(input).length,
+            active: document.activeElement === input
+        };
+    }
+    function waitMs(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+    function selectEditorContents(input) {
         const selection = window.getSelection();
         const range = document.createRange();
         range.selectNodeContents(input);
         selection.removeAllRanges();
         selection.addRange(range);
-        try { document.execCommand('delete', false); } catch {}
-        selection.removeAllRanges();
-        if ((input.textContent || '').length) input.textContent = '';
-        const cursor = document.createRange();
-        cursor.selectNodeContents(input);
-        cursor.collapse(false);
-        selection.addRange(cursor);
-        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null }));
+        return selection;
     }
-    async function sendChatMessage(text) {
-        const restriction = getChatRestriction();
-        if (restriction) return { ok: false, restriction };
-        const input = findChatInput(); const btn = findSendButton();
-        if (!input) return { ok: false, restriction: { type: 'noinput', message: 'Поле чата не найдено' } };
-        const finalText = cleanChatText(text);
-        if (!finalText) return { ok: false, restriction: { type: 'empty', message: 'Сообщение пустое после очистки скрытых символов' } };
-        if (getPlatform() === 'kick') return sendKickChatMessage(input, finalText);
-        clearChatInput(input);
-        const dt = new DataTransfer();
-        dt.setData('text/plain', finalText);
-        input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
-        await new Promise(r => setTimeout(r, 200));
-        if (btn && !btn.disabled) {
-            btn.click();
-            return { ok: true };
+    function dispatchEditorInput(input, inputType, data = null) {
+        try {
+            input.dispatchEvent(new InputEvent('input', {
+                bubbles: true,
+                composed: true,
+                inputType,
+                data
+            }));
+        } catch {
+            input.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        return { ok: true };
+    }
+    async function clearChatInput(input, source = 'auto') {
+        const before = getEditorText(input);
+        input.focus({ preventScroll: true });
+        try {
+            selectEditorContents(input);
+            document.execCommand('selectAll', false, null);
+            selectEditorContents(input);
+            document.execCommand('delete', false, null);
+        } catch (error) {
+            debugLog('input.clear.execCommand-error', { source, error: String(error?.message || error) });
+        }
+        await waitMs(80);
+        let after = getEditorText(input);
+        if (after.length && (input.isContentEditable || input.getAttribute('contenteditable') === 'true')) {
+            try {
+                input.replaceChildren();
+                dispatchEditorInput(input, 'deleteContentBackward');
+            } catch (error) {
+                debugLog('input.clear.dom-fallback-error', { source, error: String(error?.message || error) });
+            }
+            await waitMs(80);
+            after = getEditorText(input);
+        }
+        const cleared = after.length === 0;
+        debugLog('input.clear', { source, beforeLength: before.length, afterLength: after.length, cleared, editor: getEditorInfo(input) });
+        return cleared;
+    }
+    async function insertChatText(input, text, source = 'auto') {
+        const expected = normalizeEditorText(text);
+        input.focus({ preventScroll: true });
+        let pasteDispatched = false;
+        try {
+            const clipboard = new DataTransfer();
+            clipboard.setData('text/plain', text);
+            const pasteEvent = new ClipboardEvent('paste', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                clipboardData: clipboard
+            });
+            pasteDispatched = input.dispatchEvent(pasteEvent);
+        } catch (error) {
+            debugLog('input.paste-event-error', { source, error: String(error?.message || error) });
+        }
+        await waitMs(180);
+        let actual = getEditorText(input);
+        if (actual === expected) {
+            debugLog('input.paste-verified', { source, method: 'clipboard-event', length: actual.length, pasteDispatched, editor: getEditorInfo(input) });
+            return { ok: true, method: 'clipboard-event', length: actual.length };
+        }
+        debugLog('input.paste-mismatch', { source, expectedLength: expected.length, actualLength: actual.length, pasteDispatched, editor: getEditorInfo(input) });
+        const cleared = await clearChatInput(input, source + ':insert-fallback');
+        if (!cleared) return { ok: false, method: 'none', message: 'Не удалось очистить поле перед резервной вставкой.' };
+        input.focus({ preventScroll: true });
+        try {
+            const selection = selectEditorContents(input);
+            const range = document.createRange();
+            range.selectNodeContents(input);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const inserted = document.execCommand('insertText', false, text);
+            await waitMs(180);
+            actual = getEditorText(input);
+            if (actual === expected) {
+                debugLog('input.insert-verified', { source, method: 'execCommand.insertText', inserted, length: actual.length, editor: getEditorInfo(input) });
+                return { ok: true, method: 'execCommand.insertText', length: actual.length };
+            }
+            debugLog('input.insert-mismatch', { source, inserted, expectedLength: expected.length, actualLength: actual.length, editor: getEditorInfo(input) });
+        } catch (error) {
+            debugLog('input.insert-error', { source, error: String(error?.message || error) });
+        }
+        return { ok: false, method: 'none', message: 'Twitch не подтвердил вставку текста в поле чата.' };
+    }
+    async function waitForSendButton(timeoutMs = 1200) {
+        const started = Date.now();
+        let button = null;
+        while (Date.now() - started < timeoutMs) {
+            button = findSendButton();
+            if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') return button;
+            await waitMs(80);
+        }
+        return button;
+    }
+    async function waitForInputClear(input, timeoutMs = 1800) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+            if (getEditorText(input).length === 0) return { cleared: true, elapsedMs: Date.now() - started };
+            await waitMs(80);
+        }
+        return { cleared: false, elapsedMs: Date.now() - started, remainingLength: getEditorText(input).length };
+    }
+    async function sendChatMessage(text, source = 'manual') {
+        const started = Date.now();
+        const previousAutoSending = isAutoSending;
+        isAutoSending = true;
+        debugLog('send.begin', { source, requestedLength: String(text || '').length });
+        try {
+            const restriction = getChatRestriction();
+            if (restriction) {
+                debugLog('send.blocked', { source, restriction });
+                return { ok: false, restriction };
+            }
+            const input = findChatInput();
+            if (!input) {
+                debugLog('send.input-not-found', { source, selector: 'div[data-a-target="chat-input"] [contenteditable=true]' });
+                return { ok: false, restriction: { type: 'noinput', message: 'Поле чата Twitch не найдено.' } };
+            }
+            const finalText = cleanChatText(text);
+            if (!finalText) {
+                debugLog('send.empty', { source });
+                return { ok: false, restriction: { type: 'empty', message: 'Сообщение пустое после очистки скрытых символов.' } };
+            }
+            debugLog('send.input-detected', { source, editor: getEditorInfo(input), sendButton: !!findSendButton() });
+            const cleared = await clearChatInput(input, source);
+            if (!cleared) {
+                return { ok: false, restriction: { type: 'input-clear', message: 'Не удалось полностью очистить поле чата Twitch. Отправка отменена.' } };
+            }
+            const insertion = await insertChatText(input, finalText, source);
+            if (!insertion.ok) {
+                return { ok: false, restriction: { type: 'input-insert', message: insertion.message } };
+            }
+            const button = await waitForSendButton();
+            if (button && (button.disabled || button.getAttribute('aria-disabled') === 'true')) {
+                debugLog('send.button-disabled', { source, editor: getEditorInfo(input), buttonText: button.innerText, buttonClass: button.className });
+                return { ok: false, restriction: { type: 'sendbutton', message: 'Кнопка отправки Twitch осталась отключённой после вставки.' } };
+            }
+            let sendMethod = 'enter-key';
+            if (button) {
+                sendMethod = 'send-button';
+                debugLog('send.dispatch', { source, method: sendMethod, buttonText: button.innerText, editor: getEditorInfo(input) });
+                button.click();
+            } else {
+                debugLog('send.button-not-found-enter-fallback', { source, editor: getEditorInfo(input) });
+                input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            }
+            const acknowledgement = await waitForInputClear(input);
+            debugLog('send.acknowledgement', { source, method: sendMethod, ...acknowledgement, elapsedMs: Date.now() - started });
+            if (!acknowledgement.cleared) {
+                return {
+                    ok: false,
+                    restriction: {
+                        type: 'ack',
+                        message: 'Twitch не подтвердил отправку: поле ввода не очистилось. Автоотправка остановлена, чтобы избежать дубля.'
+                    }
+                };
+            }
+            return { ok: true, method: sendMethod, elapsedMs: Date.now() - started };
+        } catch (error) {
+            debugLog('send.exception', { source, error: String(error?.message || error), stack: error?.stack || '' });
+            return { ok: false, restriction: { type: 'send', message: 'Ошибка отправки Twitch: ' + String(error?.message || error) } };
+        } finally {
+            isAutoSending = previousAutoSending;
+            debugLog('send.end', { source, elapsedMs: Date.now() - started });
+        }
     }
     function getRandomDelay(baseSec) {
-        const slowMode = getSlowModeInfo(); const actualBase = Math.max(baseSec, slowMode > 0 ? slowMode + 1 : 0); const variation = Math.max(0.8, actualBase * 0.35); const min = Math.max(1.5, actualBase - variation);
+        const slowMode = getSlowModeInfo();
+        const actualBase = Math.max(baseSec, slowMode > 0 ? slowMode + 1 : 0);
+        const variation = Math.max(0.8, actualBase * 0.35);
+        const min = Math.max(1.5, actualBase - variation);
         const max = actualBase + variation;
-        return (min + Math.random() * (max - min)) * 1000;
+        const delay = (min + Math.random() * (max - min)) * 1000;
+        debugLog('timer.delay-calculated', {
+            configuredSeconds: baseSec,
+            slowModeSeconds: slowMode,
+            effectiveBaseSeconds: actualBase,
+            minSeconds: Number(min.toFixed(2)),
+            maxSeconds: Number(max.toFixed(2)),
+            selectedSeconds: Number((delay / 1000).toFixed(2))
+        });
+        return delay;
     }
     function playBeep() {}
     let livePreviewEl = null; let historyPreviewEl = null; let currentTab = 'send'; let isRunning = false;
@@ -1274,10 +1419,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                             <button id="tm-ac-7tv-refresh" class="tm-ac-hist-btn" style="width:100%; padding:8px;">↻ Обновить смайлы 7TV канала</button>
                             <small id="tm-ac-7tv-status" style="color:#adadb8; font-size:11px; line-height:1.4;">Смайлы загружаются автоматически при переходе на канал.</small>
                         </div>
-                    </div>
-                    <div id="tm-ac-kick-emotes-info" hidden>
-                        <div class="tm-ac-section-title">Нативные смайлы Kick</div>
-                        <small id="tm-ac-kick-emotes-status" style="color:#adadb8; font-size:11px; line-height:1.4;">Смайлы автоматически добавляются из чата и встроенного пикера Kick.</small>
                     </div>
 
                     <div class="tm-ac-section-title">Описание (баннеры)</div>
@@ -2068,7 +2209,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                         }
                         const nextVariant = getNextHistoryVariant(entry?.variants, idx);
                         if (!nextVariant) return;
-                        const result = await sendChatMessage(nextVariant);
+                        const result = await sendChatMessage(nextVariant, 'history');
                         if (result.ok) {
                             if (!isRunning) {
                                 setStatus('✓ Отправлено', 'running');
@@ -2194,7 +2335,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         refreshChannelState = updateChannelState;
         updateChannelState();
-        let timeoutId = null; let countdownInterval = null; let nextSendAt = 0; let lastRestrictionType = null;
+        let timeoutId = null; let resumeTimeoutId = null; let sendCycleId = 0; let countdownInterval = null; let nextSendAt = 0; let lastRestrictionType = null;
         function setStatus(text, type = '') {
             statusEl.classList.remove('running', 'blocked', 'paused');
             if (type) statusEl.classList.add(type);
@@ -2277,7 +2418,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 if (followersOnlyEnabled) {
                     if (followersOnlyEnabled === 'subscribers') {
                         followersOnlyTitleEl.textContent = 'Чат только для подписчиков';
-                        followersOnlyDetailEl.textContent = 'Для отправки сообщений нужна подписка на канал Kick.';
+                        followersOnlyDetailEl.textContent = 'Для отправки сообщений нужна подписка на канал.';
                     } else {
                         followersOnlyTitleEl.textContent = 'Включён чат только для фолловеров';
                         followersOnlyDetailEl.textContent = 'Для отправки сообщений нужно подписаться на канал.';
@@ -2315,22 +2456,50 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         setInterval(updateChatStatusUI, 1500);
         updateChatStatusUI();
         function scheduleNext(baseSec) {
-            if (!isRunning || isPausedByUser) return;
+            if (!isRunning || isPausedByUser || isAutoSending) {
+                debugLog('timer.schedule-skipped', { isRunning, isPausedByUser, isAutoSending });
+                return;
+            }
+            if (timeoutId !== null) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+                debugLog('timer.previous-cleared');
+            }
             const restriction = getChatRestriction();
             if (restriction) {
+                debugLog('timer.restriction-retry', { restriction });
                 setStatus(`⛔ ${restriction.message.replace(/\n/g, '<br>')}`, 'blocked');
-                timeoutId = setTimeout(() => scheduleNext(baseSec), 5000);
+                timeoutId = setTimeout(() => {
+                    timeoutId = null;
+                    scheduleNext(baseSec);
+                }, 5000);
                 return;
             }
             const delay = getRandomDelay(baseSec);
-            nextSendAt = Date.now() + delay;
+            const scheduledAt = Date.now();
+            nextSendAt = scheduledAt + delay;
+            const cycleId = ++sendCycleId;
+            debugLog('timer.scheduled', {
+                cycleId,
+                configuredSeconds: baseSec,
+                delayMs: Math.round(delay),
+                targetAt: new Date(nextSendAt).toISOString()
+            });
             startCountdownDisplay();
             timeoutId = setTimeout(async () => {
-                if (!isRunning || isPausedByUser) return;
+                timeoutId = null;
+                const firedAt = Date.now();
+                const driftMs = firedAt - nextSendAt;
+                if (!isRunning || isPausedByUser) {
+                    debugLog('timer.fired-but-skipped', { cycleId, isRunning, isPausedByUser, driftMs });
+                    return;
+                }
                 stopCountdownDisplay();
+                debugLog('timer.fired', { cycleId, driftMs, latenessMs: Math.max(0, driftMs) });
                 setStatus('Отправка...', 'running');
                 isAutoSending = true;
                 let result = null;
+                let watchdogId = null;
                 try {
                     let textToSend = msgEl.value.trim();
                     if (activeHistoryIdx > -1) {
@@ -2339,58 +2508,86 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                             textToSend = getNextHistoryVariant(entry.variants, activeHistoryIdx);
                         }
                     }
-                    const sendTask = sendChatMessage(textToSend);
-                    let sendTimeout = null;
+                    debugLog('timer.send-start', { cycleId, source: 'auto', textLength: textToSend.length, historyIndex: activeHistoryIdx });
                     result = await Promise.race([
-                        sendTask,
+                        sendChatMessage(textToSend, 'auto'),
                         new Promise(resolve => {
-                            sendTimeout = setTimeout(() => resolve({
+                            watchdogId = setTimeout(() => resolve({
                                 ok: false,
-                                restriction: { type: 'timeout', message: 'Kick не завершил отправку за 5 секунд. Цикл остановлен, чтобы не отправить дубль.' }
-                            }), 5000);
+                                restriction: { type: 'timeout', message: 'Отправка Twitch не завершилась за 8 секунд. Автоцикл остановлен для защиты от дублей.' }
+                            }), 8000);
                         })
                     ]);
-                    if (sendTimeout) clearTimeout(sendTimeout);
+                    if (watchdogId !== null) clearTimeout(watchdogId);
                 } catch (error) {
                     result = { ok: false, restriction: { type: 'send', message: 'Ошибка отправки: ' + String(error?.message || error) } };
+                    debugLog('timer.send-exception', { cycleId, error: String(error?.message || error), stack: error?.stack || '' });
                 } finally {
+                    if (watchdogId !== null) clearTimeout(watchdogId);
                     isAutoSending = false;
                 }
-                if (!isRunning) return;
+                debugLog('timer.send-result', { cycleId, result });
+                if (!isRunning) {
+                    debugLog('timer.result-ignored-after-stop', { cycleId });
+                    return;
+                }
                 if (!result?.ok) {
                     const message = result?.restriction?.message || 'Неизвестная ошибка отправки';
+                    const restrictionType = result?.restriction?.type || 'unknown';
                     setStatus(`⛔ ${message.replace(/\n/g, '<br>')}`, 'blocked');
-                    if (result?.restriction?.type === 'timeout') {
+                    if (restrictionType === 'timeout' || restrictionType === 'ack') {
                         isRunning = false;
                         isPausedByUser = false;
                         clearTimeout(timeoutId);
                         timeoutId = null;
+                        clearTimeout(resumeTimeoutId);
+                        resumeTimeoutId = null;
                         stopCountdownDisplay();
                         startBtn.style.display = '';
                         stopBtn.style.display = 'none';
+                        debugLog('timer.stopped-after-uncertain-send', { cycleId, restrictionType, message });
                     } else {
-                        timeoutId = setTimeout(() => scheduleNext(baseSec), 5000);
+                        debugLog('timer.retry-after-failure', { cycleId, restrictionType, retryInMs: 5000 });
+                        timeoutId = setTimeout(() => {
+                            timeoutId = null;
+                            scheduleNext(baseSec);
+                        }, 5000);
                     }
                 } else {
+                    debugLog('timer.send-success', { cycleId, elapsedMs: result.elapsedMs, method: result.method });
                     setStatus('Отправлено', 'running');
                     scheduleNext(baseSec);
                 }
             }, delay);
         }
         startBtn.addEventListener('click', () => {
-            const text = msgEl.value.trim(); const sec = Math.max(2, parseInt(intervalEl.value, 10) || 5);
-            if (!text) { setStatus('Нет текста', 'blocked'); setTimeout(() => { if(!isRunning) setStatus('Стоп'); }, 2000); return; }
-            if (getChatRestriction()) { setStatus(`⛔ ${getChatRestriction().message.replace(/\n/g, '<br>')}`, 'blocked'); return; }
+            const text = msgEl.value.trim();
+            const sec = Math.max(2, parseInt(intervalEl.value, 10) || 5);
+            if (!text) {
+                setStatus('Нет текста', 'blocked');
+                setTimeout(() => { if (!isRunning) setStatus('Стоп'); }, 2000);
+                debugLog('automation.start-rejected-empty');
+                return;
+            }
+            const restriction = getChatRestriction();
+            if (restriction) {
+                setStatus(`⛔ ${restriction.message.replace(/\n/g, '<br>')}`, 'blocked');
+                debugLog('automation.start-rejected-restriction', { restriction });
+                return;
+            }
             if (isRunning) return;
+            clearTimeout(timeoutId);
+            timeoutId = null;
+            clearTimeout(resumeTimeoutId);
+            resumeTimeoutId = null;
             isRunning = true;
             isPausedByUser = false;
             startBtn.style.display = 'none';
             stopBtn.style.display = '';
             setStatus('Ожидание...', 'running');
+            debugLog('automation.started', { intervalSeconds: sec, messageLength: text.length, historyIndex: activeHistoryIdx });
             removeLivePreview();
-            if (activeHistoryIdx === -1) {
-                addToHistory([text]);
-            }
+            if (activeHistoryIdx === -1) addToHistory([text]);
             saveBasic();
             scheduleNext(sec);
         });
@@ -2399,9 +2596,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             isPausedByUser = false;
             clearTimeout(timeoutId);
             timeoutId = null;
+            clearTimeout(resumeTimeoutId);
+            resumeTimeoutId = null;
             stopCountdownDisplay();
             startBtn.style.display = '';
             stopBtn.style.display = 'none';
+            debugLog('automation.stopped-by-user');
             updateChatStatusUI();
             if (!getChatRestriction()) setStatus('Стоп');
             if (currentTab === 'send') updateLivePreview(msgEl.value, username);
@@ -2410,27 +2610,38 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             const chatInput = findChatInput();
             if (!chatInput || chatInput.dataset.tmListenersAttached) return;
             chatInput.dataset.tmListenersAttached = 'true';
+            debugLog('chat.listeners-attached', { editor: getEditorInfo(chatInput), sendButtonFound: !!findSendButton() });
             const checkInputState = () => {
                 if (isAutoSending) return;
-                const currentText = (chatInput.innerText || '').trim();
+                const currentText = getEditorText(chatInput).trim();
                 if (currentText.length > 0) {
                     if (isRunning && !isPausedByUser) {
                         isPausedByUser = true;
                         clearTimeout(timeoutId);
+                        timeoutId = null;
+                        clearTimeout(resumeTimeoutId);
+                        resumeTimeoutId = null;
                         stopCountdownDisplay();
+                        debugLog('automation.paused-manual-input', { inputLength: currentText.length });
                         setStatus('Пауза (ручной ввод)', 'paused');
                     }
-                } else if (currentText.length === 0) {
-                    if (isPausedByUser) {
-                        isPausedByUser = false;
-                        if (isRunning) {
-                            setTimeout(() => {
-                                if (isRunning && !isPausedByUser) {
-                                    const sec = Math.max(2, parseInt(intervalEl.value, 10) || 5);
-                                    scheduleNext(sec);
-                                }
-                            }, 1000);
-                        } else setStatus('Стоп');
+                } else if (isPausedByUser) {
+                    isPausedByUser = false;
+                    debugLog('automation.manual-input-cleared', { running: isRunning });
+                    if (isRunning) {
+                        clearTimeout(resumeTimeoutId);
+                        resumeTimeoutId = setTimeout(() => {
+                            resumeTimeoutId = null;
+                            if (isRunning && !isPausedByUser && !isAutoSending && timeoutId === null) {
+                                const sec = Math.max(2, parseInt(intervalEl.value, 10) || 5);
+                                debugLog('automation.resumed-after-manual-input', { intervalSeconds: sec });
+                                scheduleNext(sec);
+                            } else {
+                                debugLog('automation.resume-skipped', { isRunning, isPausedByUser, isAutoSending, timeoutPending: timeoutId !== null });
+                            }
+                        }, 1000);
+                    } else {
+                        setStatus('Стоп');
                     }
                 }
             };
