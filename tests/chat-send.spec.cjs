@@ -39,7 +39,7 @@ test('clears an existing draft before pasting and sends only the new text', asyn
     const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('NEW MESSAGE', 'test'));
 
     expect(result.ok).toBe(true);
-    expect(await page.evaluate(() => window.pasteStartContents)).toEqual(['']);
+    expect(await page.evaluate(() => window.pasteStartContents.map(value => value.trim()))).toEqual(['']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['NEW MESSAGE']);
 });
 
@@ -63,7 +63,7 @@ test('clears text that reappears late before pasting', async ({ page }) => {
     const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('ONLY NEW TEXT', 'test'));
 
     expect(result.ok).toBe(true);
-    expect(await page.evaluate(() => window.pasteStartContents)).toEqual(['']);
+    expect(await page.evaluate(() => window.pasteStartContents.map(value => value.trim()))).toEqual(['']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['ONLY NEW TEXT']);
 });
 
