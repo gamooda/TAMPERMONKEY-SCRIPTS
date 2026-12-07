@@ -45,60 +45,121 @@
         });
         return data;
     }
+    let historyIdCounter = 0;
+    function createHistoryId() {
+        historyIdCounter++;
+        return 'paste-' + Date.now().toString(36) + '-' + historyIdCounter.toString(36) + '-' + Math.random().toString(36).slice(2, 9);
+    }
     function getHistoryIdentity(entry) {
         const channel = entry?.channel || {};
         const name = channel.name || 'unknown';
         return JSON.stringify(['twitch', name, entry?.variants || [entry?.text || '']]);
     }
+    function normalizeStoredHistory(data, fallbackPlatform) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+        if (!Array.isArray(data.history)) data.history = [];
+        data.history.forEach(entry => {
+            if (!entry || typeof entry !== 'object') return;
+            if (!entry.id) entry.id = createHistoryId();
+            if (entry.channel && typeof entry.channel === 'object') entry.channel.platform = 'twitch';
+            if (!Array.isArray(entry.pinnedIn)) entry.pinnedIn = [];
+            entry.pinnedIn = entry.pinnedIn.map(pin => {
+                if (['all', 'unknown', 'all-pastes'].includes(pin)) return pin;
+                return 'twitch:' + String(pin).replace(/^(twitch|kick):/, '');
+            });
+            if (!Array.isArray(entry.variants)) entry.variants = [String(entry.text || '')];
+            entry.variants = entry.variants.map(value => String(value ?? '')).filter(value => value.trim().length > 0);
+            if (!entry.variants.length) entry.variants = [''];
+            entry.chars = entry.variants[0].length;
+        });
+        return data;
+    }
     function loadData() {
-        let localData = {};
+        let localData = null;
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
-            if (raw) localData = normalizeStoredHistory(JSON.parse(raw), 'twitch');
-        } catch {}
-        if (typeof GM_getValue === 'function' && typeof GM_setValue === 'function') {
-            try {
-                let sharedData = GM_getValue(STORAGE_KEY, null);
-                if (sharedData && typeof sharedData === 'object' && !Array.isArray(sharedData)) sharedData = normalizeStoredHistory(sharedData, 'twitch');
-                if (!sharedData || typeof sharedData !== 'object' || Array.isArray(sharedData)) {
-                    sharedData = localData;
-                    GM_setValue(STORAGE_KEY, sharedData);
-                    localStorage.removeItem(STORAGE_KEY);
-                    return sharedData;
-                }
-                if (localData && Object.keys(localData).length) {
-                    const merged = { ...sharedData };
-                    Object.keys(localData).forEach(key => {
-                        if (key !== 'history' && merged[key] === undefined) merged[key] = localData[key];
-                    });
-                    const history = Array.isArray(merged.history) ? merged.history.slice() : [];
-                    const identities = new Set(history.map(getHistoryIdentity));
-                    (localData.history || []).forEach(entry => {
-                        const identity = getHistoryIdentity(entry);
-                        if (!identities.has(identity)) {
-                            identities.add(identity);
-                            history.push(entry);
-                        }
-                    });
-                    merged.history = history;
-                    sharedData = merged;
-                    GM_setValue(STORAGE_KEY, sharedData);
-                    localStorage.removeItem(STORAGE_KEY);
-                }
-                return sharedData;
-            } catch {}
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) localData = normalizeStoredHistory(parsed, 'twitch');
+            }
+        } catch (error) {
+            debugLog('storage.local-read-error', { error: String(error?.message || error) });
         }
-        return localData;
+        if (localData && localData._tmStorageVersion === 2) return localData;
+        let sharedData = null;
+        if (typeof GM_getValue === 'function') {
+            try {
+                const value = GM_getValue(STORAGE_KEY, null);
+                if (value && typeof value.then === 'function') {
+                    debugLog('storage.gm-get-promise', { fallback: !!localData });
+                } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+                    sharedData = normalizeStoredHistory(value, 'twitch');
+                }
+            } catch (error) {
+                debugLog('storage.gm-read-error', { error: String(error?.message || error) });
+            }
+        }
+        let result = sharedData || localData || {};
+        if (sharedData && localData) {
+            const merged = { ...sharedData };
+            Object.keys(localData).forEach(key => {
+                if (key !== 'history' && merged[key] === undefined) merged[key] = localData[key];
+            });
+            const history = Array.isArray(merged.history) ? merged.history.slice() : [];
+            const byId = new Map(history.filter(entry => entry?.id).map(entry => [entry.id, entry]));
+            const byIdentity = new Set(history.map(getHistoryIdentity));
+            (localData.history || []).forEach(entry => {
+                if (entry?.id && byId.has(entry.id)) {
+                    const index = history.findIndex(item => item?.id === entry.id);
+                    if (index >= 0) history[index] = entry;
+                    return;
+                }
+                const identity = getHistoryIdentity(entry);
+                if (!byIdentity.has(identity)) {
+                    byIdentity.add(identity);
+                    history.push(entry);
+                }
+            });
+            merged.history = history;
+            result = merged;
+        }
+        result = normalizeStoredHistory(result, 'twitch');
+        result._tmStorageVersion = 2;
+        result._tmUpdatedAt = Number(result._tmUpdatedAt) || Date.now();
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(result));
+        } catch (error) {
+            debugLog('storage.migration-backup-error', { error: String(error?.message || error) });
+        }
+        if (sharedData || localData) debugLog('storage.migrated-to-local-backup', { historyCount: result.history.length });
+        return result;
     }
     function saveData(data) {
+        const snapshot = normalizeStoredHistory(JSON.parse(JSON.stringify(data || {})), 'twitch');
+        snapshot._tmStorageVersion = 2;
+        snapshot._tmUpdatedAt = Date.now();
+        let localSaved = false;
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+            localSaved = true;
+        } catch (error) {
+            debugLog('storage.local-write-error', { error: String(error?.message || error) });
+        }
         if (typeof GM_setValue === 'function') {
             try {
-                GM_setValue(STORAGE_KEY, data);
-                localStorage.removeItem(STORAGE_KEY);
-                return;
-            } catch {}
+                const result = GM_setValue(STORAGE_KEY, snapshot);
+                if (result && typeof result.then === 'function') {
+                    result.then(() => debugLog('storage.gm-write-success', { historyCount: snapshot.history?.length || 0 }))
+                        .catch(error => debugLog('storage.gm-write-error', { error: String(error?.message || error), localBackup: localSaved }));
+                } else {
+                    debugLog('storage.gm-write-success', { historyCount: snapshot.history?.length || 0 });
+                }
+            } catch (error) {
+                debugLog('storage.gm-write-error', { error: String(error?.message || error), localBackup: localSaved });
+            }
         }
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        debugLog('storage.save', { localBackup: localSaved, historyCount: snapshot.history?.length || 0, updatedAt: snapshot._tmUpdatedAt });
+        return localSaved;
     }
     function getSettings() {
         const d = loadData();
@@ -322,7 +383,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
 .tm-ac-hist-btn.delete:hover { background: #a83232; }
 .tm-ac-section-title { margin: 17px 0 9px !important; padding-bottom: 7px; border-bottom: 1px solid #303038; color: #c5a6ff !important; letter-spacing: .2px; }
 #tm-autochat-panel .tm-ac-check { align-items: flex-start; gap: 10px; margin: 8px 0; padding: 10px 11px; border: 1px solid #2d2d35; border-radius: 8px; background: #111114; }
-#tm-autochat-panel .tm-ac-check input { flex: 0 0 16px; margin: 2px 0 0; }
+#tm-autochat-panel .tm-ac-check { display: flex !important; visibility: visible !important; opacity: 1 !important; }
+#tm-autochat-panel .tm-ac-check input[type="checkbox"] { appearance: auto !important; -webkit-appearance: checkbox !important; display: inline-block !important; visibility: visible !important; opacity: 1 !important; width: 16px !important; height: 16px !important; min-width: 16px !important; flex: 0 0 16px !important; margin: 2px 0 0 !important; accent-color: #9147ff !important; cursor: pointer !important; }
 .tm-ac-check-copy { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; color: #e1e1e7; font-size: 12px; font-weight: 600; line-height: 1.35; }
 .tm-ac-check-copy small { color: #858590; font-size: 11px; font-weight: 400; line-height: 1.45; }
 #tm-ac-spoiler-never-row.locked { opacity: .45; }
@@ -1629,6 +1691,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         });
         if (data.msg) msgEl.value = data.msg.slice(0, MAX_CHARS);
         if (data.interval) intervalEl.value = data.interval;
+        if (cleanHiddenCharsCheck) {
+            cleanHiddenCharsCheck.checked = settings.cleanHiddenChars !== false;
+            debugLog('settings.clean-hidden-initialized', { checked: cleanHiddenCharsCheck.checked, persistedValue: data.cleanHiddenChars });
+        } else {
+            debugLog('settings.clean-hidden-element-missing');
+        }
         filterHeader.addEventListener('click', (e) => { e.stopPropagation(); filterList.classList.toggle('open'); });
         document.addEventListener('click', (e) => { if (!filterWrapper.contains(e.target)) filterList.classList.remove('open'); });
         function updateCharCount() {
@@ -1660,6 +1728,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         function saveSettings() {
             const d = loadData();
             d.cleanHiddenChars = cleanHiddenCharsCheck.checked;
+            debugLog('settings.clean-hidden-changed', { checked: cleanHiddenCharsCheck.checked });
             delete d.antiSpamRandomizer;
             d.spoilerEnabled = spoilerEnabledCheck.checked;
             d.spoilerNeverReveal = spoilerNeverCheck.checked;
@@ -1714,19 +1783,32 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             fileInput.value = '';
         });
         function getHistory() {
-            const d = loadData(); let hist = d.history || []; let changed = false;
+            const d = loadData();
+            let hist = Array.isArray(d.history) ? d.history : [];
+            let changed = false;
             hist.forEach(h => {
-                if (!h.variants) {
+                if (!h.id) {
+                    h.id = createHistoryId();
+                    changed = true;
+                }
+                if (!Array.isArray(h.variants)) {
                     h.variants = [h.text || ''];
                     delete h.text;
                     changed = true;
                 }
-                if (!h.pinnedIn) {
+                if (!Array.isArray(h.pinnedIn)) {
                     h.pinnedIn = [];
                     changed = true;
                 }
+                h.variants = h.variants.map(value => String(value ?? '')).filter(value => value.trim().length > 0);
+                if (!h.variants.length) h.variants = [''];
+                h.chars = h.variants[0].length;
             });
-            if (changed) { d.history = hist; saveData(d); }
+            if (changed) {
+                d.history = hist;
+                saveData(d);
+                debugLog('history.normalized', { count: hist.length });
+            }
             return hist;
         }
         let clearHistoryHoldTimer = null; let clearHistoryHoldFrame = null; let clearHistoryHoldStart = 0; let clearHistoryHoldDone = false;
@@ -1803,7 +1885,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             let hist = getHistory(); const ch = getChannelInfo(); const mainText = variants[0];
             const existingIdx = hist.findIndex(h => h.variants[0] === mainText && h.channel?.name === ch.name && (h.channel?.platform || 'twitch') === ch.platform);
             if (existingIdx !== -1) hist.splice(existingIdx, 1);
-            hist.unshift({ variants, pinnedIn: [], chars: mainText.length, channel: ch });
+            hist.unshift({ id: createHistoryId(), variants, pinnedIn: [], chars: mainText.length, channel: ch });
             const d = loadData();
             d.history = hist;
             saveData(d);
@@ -1833,7 +1915,14 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             renderHistory();
         }
         function openEditModal(idx) {
-            const entry = getHistory()[idx]; const variantsContainer = editModal.querySelector('#tm-edit-variants-container');
+            const historyAtOpen = getHistory();
+            const entry = historyAtOpen[idx];
+            if (!entry) {
+                debugLog('history.edit-open-missing', { index: idx, historyCount: historyAtOpen.length });
+                return;
+            }
+            const entryId = entry.id;
+            const variantsContainer = editModal.querySelector('#tm-edit-variants-container');
             variantsContainer.innerHTML = '';
             const updateVariantLabels = () => {
                 const rows = Array.from(variantsContainer.querySelectorAll('.tm-variant-row'));
@@ -1880,26 +1969,58 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 variantsContainer.appendChild(row);
                 updateVariantLabels();
             };
-            const currentVariants = entry.variants || [''];
+            const currentVariants = Array.isArray(entry.variants) && entry.variants.length ? entry.variants : [''];
             currentVariants.forEach(v => addVariantInput(v));
             editModal.classList.add('open');
-            const closeModal = () => editModal.classList.remove('open'); const addBtn = editModal.querySelector('#tm-edit-add-btn'); const saveBtn = editModal.querySelector('#tm-edit-save-btn'); const cancelBtn = editModal.querySelector('#tm-edit-cancel-btn');
-            const closeBtn = editModal.querySelector('#tm-edit-close-btn'); const newAddBtn = addBtn.cloneNode(true);
+            const closeModal = () => editModal.classList.remove('open');
+            const addBtn = editModal.querySelector('#tm-edit-add-btn');
+            const saveBtn = editModal.querySelector('#tm-edit-save-btn');
+            const cancelBtn = editModal.querySelector('#tm-edit-cancel-btn');
+            const closeBtn = editModal.querySelector('#tm-edit-close-btn');
+            const newAddBtn = addBtn.cloneNode(true);
             addBtn.replaceWith(newAddBtn);
             newAddBtn.addEventListener('click', () => addVariantInput(''));
             const handleSave = () => {
-                const textareas = variantsContainer.querySelectorAll('textarea'); const newVariants = [];
-                textareas.forEach(t => {
-                    const val = t.value.trim();
-                    if (val) newVariants.push(val);
+                const newVariants = Array.from(variantsContainer.querySelectorAll('textarea'))
+                    .map(textarea => textarea.value.trim())
+                    .filter(Boolean);
+                if (!newVariants.length) {
+                    debugLog('history.edit-save-rejected-empty', { entryId });
+                    alert('Добавьте хотя бы один непустой вариант. Паста не удалена.');
+                    return;
+                }
+                const data = loadData();
+                const history = Array.isArray(data.history) ? data.history : [];
+                const targetIndex = history.findIndex(item => item?.id === entryId);
+                if (targetIndex < 0) {
+                    debugLog('history.edit-save-target-missing', { entryId, historyCount: history.length });
+                    alert('Не удалось найти исходную пасту. Изменения не сохранены, история не изменена.');
+                    return;
+                }
+                const oldEntry = history[targetIndex];
+                history[targetIndex] = {
+                    ...oldEntry,
+                    id: entryId,
+                    variants: newVariants,
+                    chars: newVariants[0].length
+                };
+                data.history = history;
+                const saved = saveData(data);
+                const verify = loadData();
+                const verifiedEntry = (verify.history || []).find(item => item?.id === entryId);
+                const verified = !!verifiedEntry && JSON.stringify(verifiedEntry.variants) === JSON.stringify(newVariants);
+                debugLog('history.edit-save', {
+                    entryId,
+                    indexAtOpen: idx,
+                    indexAtSave: targetIndex,
+                    variantsCount: newVariants.length,
+                    saved,
+                    verified,
+                    historyCount: history.length
                 });
-                if (newVariants.length > 0) {
-                    const hist = getHistory();
-                    hist[idx].variants = newVariants;
-                    hist[idx].chars = newVariants[0].length;
-                    const d = loadData();
-                    d.history = hist;
-                    saveData(d);
+                if (!saved || !verified) {
+                    alert('Не удалось подтвердить сохранение вариантов. Исходная паста сохранена в истории, проверьте хранилище.');
+                    return;
                 }
                 closeModal();
                 renderHistory();
@@ -1913,6 +2034,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             const newCloseBtn = closeBtn.cloneNode(true);
             closeBtn.replaceWith(newCloseBtn);
             newCloseBtn.addEventListener('click', closeModal);
+            debugLog('history.edit-open', { entryId, index: idx, variantsCount: currentVariants.length });
         }
         function renderHistory() {
             const hist = getHistory(); const indexedHist = hist.map((h, i) => ({ ...h, originalIdx: i }));
