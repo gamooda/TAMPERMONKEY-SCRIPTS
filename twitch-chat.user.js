@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.8
+// @version      13.9
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -121,7 +121,7 @@
         const before = data.history.length;
         data.history = data.history.filter(entry => {
             const createdAt = Number(entry?.createdAt) || 0;
-            return createdAt > 0 && createdAt >= marker;
+            return createdAt > marker;
         });
         data._tmHistoryClearedAt = Math.max(Number(data._tmHistoryClearedAt) || 0, marker);
         const removed = before - data.history.length;
@@ -235,6 +235,23 @@
             marker
         });
         return localSaved || gmQueued;
+    }
+    async function verifyHistoryClearPersisted(timestamp) {
+        await gmWriteQueue;
+        let localVerified = false;
+        let gmVerified = false;
+        try {
+            const local = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+            localVerified = !!local && Number(local._tmHistoryClearedAt) >= timestamp && Array.isArray(local.history) && local.history.length === 0;
+        } catch {}
+        if (typeof GM_getValue === 'function') {
+            try {
+                const shared = GM_getValue(STORAGE_KEY, null);
+                gmVerified = !!shared && typeof shared.then !== 'function' && Number(shared._tmHistoryClearedAt) >= timestamp && Array.isArray(shared.history) && shared.history.length === 0;
+            } catch {}
+        }
+        debugLog('history.clear-persistence-check', { timestamp, localVerified, gmVerified });
+        return localVerified || gmVerified;
     }
     function getSettings() {
         const d = loadData();
@@ -1849,7 +1866,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                         const d = loadData();
                         const currentHist = getHistory();
                         const normalized = imported.filter(h => h && Array.isArray(h.variants)).map(h => {
-                            const entry = { ...h, createdAt: Date.now(), channel: h.channel ? { ...h.channel, platform: 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
+                            const entry = { ...h, createdAt: Math.max(Date.now(), getClearMarker() + 1), channel: h.channel ? { ...h.channel, platform: 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
                             entry.pinnedIn = (entry.pinnedIn || []).map(pin => ['all', 'unknown', 'all-pastes'].includes(pin) || String(pin).includes(':') ? pin : 'twitch:' + pin);
                             return entry;
                         });
@@ -1903,8 +1920,10 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         const resetClearHistoryHold = () => {
             if (clearHistoryHoldTimer) { clearTimeout(clearHistoryHoldTimer); clearHistoryHoldTimer = null; }
             if (clearHistoryHoldFrame) { cancelAnimationFrame(clearHistoryHoldFrame); clearHistoryHoldFrame = null; }
-            clearHistoryBtn.style.background = '';
-            if (!clearHistoryHoldDone) clearHistoryStatus.textContent = 'Удерживайте кнопку 3 секунды. При отпускании раньше история сохранится.';
+            if (!clearHistoryHoldDone) {
+                clearHistoryBtn.style.background = '';
+                clearHistoryStatus.textContent = 'Удерживайте кнопку 3 секунды. При отпускании раньше история сохранится.';
+            }
         };
         clearHistoryBtn.addEventListener('pointerdown', event => {
             if (event.button !== 0) return;
@@ -1920,20 +1939,25 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 if (progress < 1) clearHistoryHoldFrame = requestAnimationFrame(updateProgress);
             };
             updateProgress();
-            clearHistoryHoldTimer = setTimeout(() => {
+            clearHistoryHoldTimer = setTimeout(async () => {
                 clearHistoryHoldDone = true;
                 const clearTimestamp = Date.now();
-                persistClearMarker(clearTimestamp);
+                const markerSaved = persistClearMarker(clearTimestamp);
                 const d = loadData();
                 d.history = [];
                 d._tmHistoryClearedAt = clearTimestamp;
-                saveData(d);
-                debugLog('history.cleared', { clearTimestamp });
+                const dataSaved = saveData(d);
+                debugLog('history.cleared', { clearTimestamp, markerSaved, dataSaved });
                 activeHistoryIdx = -1;
                 currentFilter = 'all';
                 renderHistory();
                 clearHistoryBtn.style.background = '#166b48';
-                clearHistoryStatus.textContent = 'История полностью очищена.';
+                clearHistoryStatus.textContent = 'Проверка сохранения очистки...';
+                const persisted = await verifyHistoryClearPersisted(clearTimestamp);
+                clearHistoryStatus.textContent = persisted
+                    ? 'История очищена и сохранена.'
+                    : 'История очищена только в текущем окне. Не удалось подтвердить запись в хранилище.';
+                if (!persisted) clearHistoryBtn.style.background = '#8e2929';
                 clearHistoryHoldTimer = null;
             }, 3000);
         });
@@ -1980,7 +2004,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             hist.unshift({
                 ...(existing || {}),
                 id: existing?.id || createHistoryId(),
-                createdAt: Number(existing?.createdAt) || Date.now(),
+                createdAt: Number(existing?.createdAt) || Math.max(Date.now(), getClearMarker() + 1),
                 variants: existing?.variants?.length > 1 ? existing.variants : variants,
                 pinnedIn: existing?.pinnedIn || [],
                 chars: (existing?.variants?.[0] || mainText).length,
