@@ -1280,7 +1280,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     }
     async function sendChatMessage(text, source = 'manual') {
         const started = Date.now();
-        const previousAutoSending = isAutoSending;
+        activeSendOperations++;
         isAutoSending = true;
         debugLog('send.begin', { source, requestedLength: String(text || '').length });
         try {
@@ -1339,8 +1339,9 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             debugLog('send.exception', { source, error: String(error?.message || error), stack: error?.stack || '' });
             return { ok: false, restriction: { type: 'send', message: 'Ошибка отправки Twitch: ' + String(error?.message || error) } };
         } finally {
-            isAutoSending = previousAutoSending;
-            debugLog('send.end', { source, elapsedMs: Date.now() - started });
+            activeSendOperations = Math.max(0, activeSendOperations - 1);
+            isAutoSending = activeSendOperations > 0;
+            debugLog('send.end', { source, elapsedMs: Date.now() - started, activeSendOperations });
         }
     }
     function getRandomDelay(baseSec) {
@@ -1362,7 +1363,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     }
     function playBeep() {}
     let livePreviewEl = null; let historyPreviewEl = null; let currentTab = 'send'; let isRunning = false;
-    let isPausedByUser = false; let isAutoSending = false; let currentFilter = 'all'; let lastKnownChannel = '';
+    let isPausedByUser = false; let isAutoSending = false; let activeSendOperations = 0; let currentFilter = 'all'; let lastKnownChannel = '';
     let activeHistoryIdx = -1; let currentEmoteTarget = null;
     function removeLivePreview() {
         document.getElementById('tm-preview-container')?.remove();
@@ -1820,12 +1821,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             const enabled = cleanHiddenCharsCheck.getAttribute('aria-checked') !== 'true';
             cleanHiddenCharsCheck.setAttribute('aria-checked', String(enabled));
             saveSettings();
-        });
-        cleanHiddenCharsCheck.addEventListener('keydown', event => {
-            if (event.key === ' ' || event.key === 'Enter') {
-                event.preventDefault();
-                cleanHiddenCharsCheck.click();
-            }
         });
         spoilerEnabledCheck.addEventListener('change', saveSettings);
         spoilerNeverCheck.addEventListener('change', saveSettings);
@@ -2654,7 +2649,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 stopCountdownDisplay();
                 debugLog('timer.fired', { cycleId, driftMs, latenessMs: Math.max(0, driftMs) });
                 setStatus('Отправка...', 'running');
-                isAutoSending = true;
                 let result = null;
                 let watchdogId = null;
                 try {
@@ -2681,7 +2675,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                     debugLog('timer.send-exception', { cycleId, error: String(error?.message || error), stack: error?.stack || '' });
                 } finally {
                     if (watchdogId !== null) clearTimeout(watchdogId);
-                    isAutoSending = false;
                 }
                 debugLog('timer.send-result', { cycleId, result });
                 if (!isRunning) {
