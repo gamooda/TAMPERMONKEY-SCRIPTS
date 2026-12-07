@@ -164,10 +164,21 @@
         const sharedData = readGMData();
         let result;
         const versioned = [localData, sharedData, memoryDataCache]
-            .filter(data => data && data._tmStorageVersion === 3)
+            .filter(data => data && Number(data._tmStorageVersion) >= 2)
             .sort(compareDataVersions);
         if (versioned.length) {
             result = cloneData(versioned[versioned.length - 1]);
+            const newestHasNoHistory = !Array.isArray(result.history) || result.history.length === 0;
+            const olderHasHistory = versioned.slice(0, -1).some(data => Array.isArray(data.history) && data.history.length > 0);
+            if (newestHasNoHistory && olderHasHistory) {
+                const inferredClearAt = Number(result._tmUpdatedAt) || Date.now();
+                persistClearMarker(inferredClearAt);
+                debugLog('history.clear-inferred-from-newer-snapshot', {
+                    inferredClearAt,
+                    newestVersion: result._tmStorageVersion,
+                    olderNonEmptySnapshots: versioned.slice(0, -1).filter(data => Array.isArray(data.history) && data.history.length > 0).length
+                });
+            }
         } else {
             const sources = [sharedData, localData, memoryDataCache].filter(Boolean);
             result = {};
