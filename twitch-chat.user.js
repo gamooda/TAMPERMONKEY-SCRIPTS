@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.7
+// @version      13.8
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -1280,7 +1280,11 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     }
     async function sendChatMessage(text, source = 'manual') {
         const started = Date.now();
-        activeSendOperations++;
+        if (activeSendOperations > 0) {
+            debugLog('send.rejected-busy', { source, activeSendOperations });
+            return { ok: false, restriction: { type: 'busy', message: 'Другая отправка ещё выполняется. Повторите попытку после её завершения.' } };
+        }
+        activeSendOperations = 1;
         isAutoSending = true;
         debugLog('send.begin', { source, requestedLength: String(text || '').length });
         try {
@@ -2145,7 +2149,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 if (h.channel.name === 'all') uniqueChannels.set('all', { ...h.channel, platform, name: 'all' });
                 else uniqueChannels.set(getHistoryChannelKey(h.channel), { ...h.channel, platform });
             });
-            let optionsHtml = `<div class="tm-ac-hist-filter-item ${currentFilter === 'all' ? 'selected' : ''}" data-val="all">${renderAvatar('', 20)} Все платформы</div>`;
+            let optionsHtml = `<div class="tm-ac-hist-filter-item ${currentFilter === 'all' ? 'selected' : ''}" data-val="all">${renderAvatar('', 20)} Все каналы</div>`;
             const hasUnknown = hist.some(h => !h.channel || !h.channel.name || h.channel.name === 'unknown');
             if (hasUnknown) optionsHtml += `<div class="tm-ac-hist-filter-item ${currentFilter === 'unknown' ? 'selected' : ''}" data-val="unknown">${renderAvatar('', 20)} Неизвестные</div>`;
             const hasAll = hist.some(h => h.channel && h.channel.name === 'all');
@@ -2156,12 +2160,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 optionsHtml += `<div class="tm-ac-hist-filter-item ${currentFilter === key ? 'selected' : ''}" data-val="${escapeHtml(key)}">${renderAvatar(ch.name, 20, platform)} <span>${getPlatformLabel(platform)} · ${escapeHtml(ch.displayName || ch.name)}</span></div>`;
             });
             filterList.innerHTML = optionsHtml;
-            if (currentFilter === 'all') filterText.textContent = 'Все платформы';
+            if (currentFilter === 'all') filterText.textContent = 'Все каналы';
             else if (currentFilter === 'unknown') filterText.textContent = 'Неизвестные';
             else if (currentFilter === 'all-pastes') filterText.textContent = 'Везде';
             else {
                 const ch = uniqueChannels.get(currentFilter);
-                filterText.textContent = ch ? getPlatformLabel(ch.platform || 'twitch') + ' · ' + (ch.displayName || ch.name) : 'Все платформы';
+                filterText.textContent = ch ? getPlatformLabel(ch.platform || 'twitch') + ' · ' + (ch.displayName || ch.name) : 'Все каналы';
             }
             filterList.querySelectorAll('.tm-ac-hist-filter-item').forEach(item => {
                 item.addEventListener('click', (e) => {
