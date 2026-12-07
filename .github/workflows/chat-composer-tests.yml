@@ -1,0 +1,39 @@
+name: Chat composer tests
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - twitch-chat.user.js
+      - tests/**
+      - .github/workflows/chat-composer-tests.yml
+  pull_request:
+    paths:
+      - twitch-chat.user.js
+      - tests/**
+      - .github/workflows/chat-composer-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright
+        run: npm install --no-save @playwright/test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Check userscript syntax
+        run: node --check twitch-chat.user.js
+      - name: Run browser tests
+        run: npx playwright test tests/chat-send.spec.cjs --reporter=line
