@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.9
+// @version      13.10
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
