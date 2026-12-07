@@ -31,20 +31,6 @@
     function getHistoryChannelKey(channel) {
         return (channel?.platform === 'kick' ? 'kick' : 'twitch') + ':' + (channel?.name || 'unknown');
     }
-    function normalizeStoredHistory(data, fallbackPlatform) {
-        if (!data || typeof data !== 'object') return {};
-        if (!Array.isArray(data.history)) data.history = [];
-        data.history.forEach(entry => {
-            if (!entry || typeof entry !== 'object') return;
-            if (entry.channel && typeof entry.channel === 'object') entry.channel.platform = 'twitch';
-            if (!Array.isArray(entry.pinnedIn)) entry.pinnedIn = [];
-            entry.pinnedIn = entry.pinnedIn.map(pin => {
-                if (['all', 'unknown', 'all-pastes'].includes(pin)) return pin;
-                return 'twitch:' + String(pin).replace(/^(twitch|kick):/, '');
-            });
-        });
-        return data;
-    }
     let historyIdCounter = 0;
     function createHistoryId() {
         historyIdCounter++;
