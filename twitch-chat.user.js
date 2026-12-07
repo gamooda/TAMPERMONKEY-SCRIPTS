@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.6
+// @version      13.7
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -31,7 +31,11 @@
     function getHistoryChannelKey(channel) {
         return (channel?.platform === 'kick' ? 'kick' : 'twitch') + ':' + (channel?.name || 'unknown');
     }
+    const HISTORY_CLEAR_KEY = STORAGE_KEY + '-history-clear-marker';
     let historyIdCounter = 0;
+    let memoryDataCache = null;
+    let memoryHistoryClearAt = 0;
+    let gmWriteQueue = Promise.resolve();
     function createHistoryId() {
         historyIdCounter++;
         return 'paste-' + Date.now().toString(36) + '-' + historyIdCounter.toString(36) + '-' + Math.random().toString(36).slice(2, 9);
@@ -41,7 +45,7 @@
         const name = channel.name || 'unknown';
         return JSON.stringify(['twitch', name, entry?.variants || [entry?.text || '']]);
     }
-    function normalizeStoredHistory(data, fallbackPlatform) {
+    function normalizeStoredHistory(data) {
         if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
         if (!Array.isArray(data.history)) data.history = [];
         data.history.forEach(entry => {
@@ -60,70 +64,164 @@
         });
         return data;
     }
-    function loadData() {
-        let localData = null;
+    function cloneData(data) {
+        return JSON.parse(JSON.stringify(data || {}));
+    }
+    function getClearMarker() {
+        let marker = memoryHistoryClearAt;
         try {
-            const raw = localStorage.getItem(STORAGE_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) localData = normalizeStoredHistory(parsed, 'twitch');
-            }
+            const localMarker = Number(localStorage.getItem(HISTORY_CLEAR_KEY)) || 0;
+            marker = Math.max(marker, localMarker);
         } catch (error) {
-            debugLog('storage.local-read-error', { error: String(error?.message || error) });
+            debugLog('storage.clear-marker-local-read-error', { error: String(error?.message || error) });
         }
-        if (localData && localData._tmStorageVersion === 2) return localData;
-        let sharedData = null;
         if (typeof GM_getValue === 'function') {
             try {
-                const value = GM_getValue(STORAGE_KEY, null);
-                if (value && typeof value.then === 'function') {
-                    debugLog('storage.gm-get-promise', { fallback: !!localData });
-                } else if (value && typeof value === 'object' && !Array.isArray(value)) {
-                    sharedData = normalizeStoredHistory(value, 'twitch');
+                const sharedMarker = GM_getValue(HISTORY_CLEAR_KEY, 0);
+                if (sharedMarker && typeof sharedMarker.then === 'function') {
+                    debugLog('storage.clear-marker-gm-promise', {});
+                } else {
+                    marker = Math.max(marker, Number(sharedMarker?.timestamp || sharedMarker) || 0);
                 }
             } catch (error) {
-                debugLog('storage.gm-read-error', { error: String(error?.message || error) });
+                debugLog('storage.clear-marker-gm-read-error', { error: String(error?.message || error) });
             }
         }
-        let result = sharedData || localData || {};
-        if (sharedData && localData) {
-            const merged = { ...sharedData };
-            Object.keys(localData).forEach(key => {
-                if (key !== 'history' && merged[key] === undefined) merged[key] = localData[key];
-            });
-            const history = Array.isArray(merged.history) ? merged.history.slice() : [];
-            const byId = new Map(history.filter(entry => entry?.id).map(entry => [entry.id, entry]));
-            const byIdentity = new Set(history.map(getHistoryIdentity));
-            (localData.history || []).forEach(entry => {
-                if (entry?.id && byId.has(entry.id)) {
-                    const index = history.findIndex(item => item?.id === entry.id);
-                    if (index >= 0) history[index] = entry;
-                    return;
-                }
-                const identity = getHistoryIdentity(entry);
-                if (!byIdentity.has(identity)) {
-                    byIdentity.add(identity);
-                    history.push(entry);
-                }
-            });
-            merged.history = history;
-            result = merged;
-        }
-        result = normalizeStoredHistory(result, 'twitch');
-        result._tmStorageVersion = 2;
-        result._tmUpdatedAt = Number(result._tmUpdatedAt) || Date.now();
+        memoryHistoryClearAt = marker;
+        return marker;
+    }
+    function enqueueGMWrite(key, value, label) {
+        if (typeof GM_setValue !== 'function') return false;
+        const snapshot = cloneData(value);
+        gmWriteQueue = gmWriteQueue.then(async () => {
+            const result = GM_setValue(key, snapshot);
+            if (result && typeof result.then === 'function') await result;
+            debugLog('storage.gm-write-success', { label, historyCount: snapshot.history?.length, timestamp: snapshot._tmUpdatedAt || snapshot.timestamp || null });
+        }).catch(error => {
+            debugLog('storage.gm-write-error', { label, error: String(error?.message || error) });
+        });
+        return true;
+    }
+    function persistClearMarker(timestamp) {
+        memoryHistoryClearAt = Math.max(memoryHistoryClearAt, Number(timestamp) || Date.now());
+        const marker = memoryHistoryClearAt;
+        let localSaved = false;
         try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(result));
+            localStorage.setItem(HISTORY_CLEAR_KEY, String(marker));
+            localSaved = true;
         } catch (error) {
-            debugLog('storage.migration-backup-error', { error: String(error?.message || error) });
+            debugLog('storage.clear-marker-local-write-error', { error: String(error?.message || error) });
         }
-        if (sharedData || localData) debugLog('storage.migrated-to-local-backup', { historyCount: result.history.length });
+        const gmQueued = enqueueGMWrite(HISTORY_CLEAR_KEY, marker, 'history-clear-marker');
+        debugLog('history.clear-marker-set', { marker, localSaved, gmQueued });
+        return localSaved || gmQueued;
+    }
+    function applyHistoryClearMarker(data, marker) {
+        if (!data || !Array.isArray(data.history) || !marker) return false;
+        const before = data.history.length;
+        data.history = data.history.filter(entry => {
+            const createdAt = Number(entry?.createdAt) || 0;
+            return createdAt > 0 && createdAt >= marker;
+        });
+        data._tmHistoryClearedAt = Math.max(Number(data._tmHistoryClearedAt) || 0, marker);
+        const removed = before - data.history.length;
+        if (removed) debugLog('history.stale-records-filtered', { removed, marker, remaining: data.history.length });
+        return removed > 0;
+    }
+    function readLocalData() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? normalizeStoredHistory(parsed) : null;
+        } catch (error) {
+            debugLog('storage.local-read-error', { error: String(error?.message || error) });
+            return null;
+        }
+    }
+    function readGMData() {
+        if (typeof GM_getValue !== 'function') return null;
+        try {
+            const value = GM_getValue(STORAGE_KEY, null);
+            if (value && typeof value.then === 'function') {
+                debugLog('storage.gm-get-promise', { fallback: true });
+                return null;
+            }
+            return value && typeof value === 'object' && !Array.isArray(value) ? normalizeStoredHistory(cloneData(value)) : null;
+        } catch (error) {
+            debugLog('storage.gm-read-error', { error: String(error?.message || error) });
+            return null;
+        }
+    }
+    function compareDataVersions(a, b) {
+        const aTime = Number(a?._tmUpdatedAt) || 0;
+        const bTime = Number(b?._tmUpdatedAt) || 0;
+        if (aTime !== bTime) return aTime - bTime;
+        return (Number(a?._tmRevision) || 0) - (Number(b?._tmRevision) || 0);
+    }
+    function loadData() {
+        const localData = readLocalData();
+        const sharedData = readGMData();
+        let result;
+        const versioned = [localData, sharedData, memoryDataCache]
+            .filter(data => data && data._tmStorageVersion === 3)
+            .sort(compareDataVersions);
+        if (versioned.length) {
+            result = cloneData(versioned[versioned.length - 1]);
+        } else {
+            const sources = [sharedData, localData, memoryDataCache].filter(Boolean);
+            result = {};
+            sources.forEach(source => {
+                Object.keys(source).forEach(key => {
+                    if (key !== 'history' && result[key] === undefined) result[key] = source[key];
+                });
+            });
+            const mergedHistory = [];
+            const seenIds = new Set();
+            const seenLegacy = new Set();
+            sources.forEach(source => {
+                (Array.isArray(source.history) ? source.history : []).forEach(entry => {
+                    if (entry?.id) {
+                        if (seenIds.has(entry.id)) return;
+                        seenIds.add(entry.id);
+                        mergedHistory.push(entry);
+                    } else {
+                        const identity = getHistoryIdentity(entry);
+                        if (seenLegacy.has(identity)) return;
+                        seenLegacy.add(identity);
+                        mergedHistory.push(entry);
+                    }
+                });
+            });
+            result.history = mergedHistory;
+        }
+        const marker = getClearMarker();
+        const removedByMarker = applyHistoryClearMarker(result, marker);
+        const needsMigration = result._tmStorageVersion !== 3 || removedByMarker;
+        result._tmStorageVersion = 3;
+        result._tmUpdatedAt = Number(result._tmUpdatedAt) || Date.now();
+        result._tmRevision = Number(result._tmRevision) || 0;
+        if (needsMigration) {
+            result._tmUpdatedAt = Date.now();
+            result._tmRevision++;
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(result));
+            } catch (error) {
+                debugLog('storage.migration-backup-error', { error: String(error?.message || error) });
+            }
+            enqueueGMWrite(STORAGE_KEY, result, 'migration');
+            debugLog('storage.migrated', { historyCount: result.history.length, marker, removedByMarker });
+        }
+        memoryDataCache = cloneData(result);
         return result;
     }
     function saveData(data) {
-        const snapshot = normalizeStoredHistory(JSON.parse(JSON.stringify(data || {})), 'twitch');
-        snapshot._tmStorageVersion = 2;
+        const snapshot = normalizeStoredHistory(cloneData(data));
+        const marker = getClearMarker();
+        applyHistoryClearMarker(snapshot, marker);
+        snapshot._tmStorageVersion = 3;
         snapshot._tmUpdatedAt = Date.now();
+        snapshot._tmRevision = Math.max(Number(snapshot._tmRevision) || 0, Number(memoryDataCache?._tmRevision) || 0) + 1;
         let localSaved = false;
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -131,21 +229,17 @@
         } catch (error) {
             debugLog('storage.local-write-error', { error: String(error?.message || error) });
         }
-        if (typeof GM_setValue === 'function') {
-            try {
-                const result = GM_setValue(STORAGE_KEY, snapshot);
-                if (result && typeof result.then === 'function') {
-                    result.then(() => debugLog('storage.gm-write-success', { historyCount: snapshot.history?.length || 0 }))
-                        .catch(error => debugLog('storage.gm-write-error', { error: String(error?.message || error), localBackup: localSaved }));
-                } else {
-                    debugLog('storage.gm-write-success', { historyCount: snapshot.history?.length || 0 });
-                }
-            } catch (error) {
-                debugLog('storage.gm-write-error', { error: String(error?.message || error), localBackup: localSaved });
-            }
-        }
-        debugLog('storage.save', { localBackup: localSaved, historyCount: snapshot.history?.length || 0, updatedAt: snapshot._tmUpdatedAt });
-        return localSaved;
+        const gmQueued = enqueueGMWrite(STORAGE_KEY, snapshot, 'data');
+        memoryDataCache = cloneData(snapshot);
+        debugLog('storage.save', {
+            localBackup: localSaved,
+            gmQueued,
+            historyCount: snapshot.history?.length || 0,
+            updatedAt: snapshot._tmUpdatedAt,
+            revision: snapshot._tmRevision,
+            marker
+        });
+        return localSaved || gmQueued;
     }
     function getSettings() {
         const d = loadData();
@@ -369,8 +463,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
 .tm-ac-hist-btn.delete:hover { background: #a83232; }
 .tm-ac-section-title { margin: 17px 0 9px !important; padding-bottom: 7px; border-bottom: 1px solid #303038; color: #c5a6ff !important; letter-spacing: .2px; }
 #tm-autochat-panel .tm-ac-check { align-items: flex-start; gap: 10px; margin: 8px 0; padding: 10px 11px; border: 1px solid #2d2d35; border-radius: 8px; background: #111114; }
-#tm-autochat-panel .tm-ac-check { display: flex !important; visibility: visible !important; opacity: 1 !important; }
-#tm-autochat-panel .tm-ac-check input[type="checkbox"] { appearance: auto !important; -webkit-appearance: checkbox !important; display: inline-block !important; visibility: visible !important; opacity: 1 !important; width: 16px !important; height: 16px !important; min-width: 16px !important; flex: 0 0 16px !important; margin: 2px 0 0 !important; accent-color: #9147ff !important; cursor: pointer !important; }
+#tm-autochat-panel button.tm-ac-setting-toggle { appearance: none !important; -webkit-appearance: none !important; display: flex !important; visibility: visible !important; opacity: 1 !important; align-items: flex-start !important; gap: 10px !important; width: 100% !important; min-height: 54px !important; margin: 8px 0 !important; padding: 10px 11px !important; border: 1px solid #2d2d35 !important; border-radius: 8px !important; background: #111114 !important; color: #e1e1e7 !important; text-align: left !important; font: inherit !important; line-height: 1.35 !important; cursor: pointer !important; box-shadow: none !important; }
+#tm-autochat-panel button.tm-ac-setting-toggle:hover { border-color: #9147ff !important; background: #17131f !important; }
+#tm-autochat-panel button.tm-ac-setting-toggle:focus-visible { outline: 2px solid #9147ff !important; outline-offset: 2px !important; }
+#tm-autochat-panel .tm-ac-check-box { box-sizing: border-box !important; display: flex !important; flex: 0 0 18px !important; align-items: center !important; justify-content: center !important; width: 18px !important; height: 18px !important; min-width: 18px !important; margin-top: 1px !important; border: 1px solid #777782 !important; border-radius: 4px !important; background: #0e0e10 !important; }
+#tm-autochat-panel button.tm-ac-setting-toggle[aria-checked="true"] .tm-ac-check-box { border-color: #9147ff !important; background: #9147ff !important; }
+#tm-autochat-panel button.tm-ac-setting-toggle[aria-checked="true"] .tm-ac-check-box::after { content: "" !important; display: block !important; width: 8px !important; height: 4px !important; border-left: 2px solid #fff !important; border-bottom: 2px solid #fff !important; transform: rotate(-45deg) translate(1px,-1px) !important; }
 .tm-ac-check-copy { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; color: #e1e1e7; font-size: 12px; font-weight: 600; line-height: 1.35; }
 .tm-ac-check-copy small { color: #858590; font-size: 11px; font-weight: 400; line-height: 1.45; }
 #tm-ac-spoiler-never-row.locked { opacity: .45; }
@@ -1390,10 +1488,10 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
 
                 <div class="tm-ac-tab-content" id="tm-tab-settings">
                     <div class="tm-ac-section-title">Чат</div>
-                    <label class="tm-ac-check">
-                        <input type="checkbox" id="tm-ac-clean-hidden" ${settings.cleanHiddenChars ? 'checked' : ''}>
+                    <button type="button" id="tm-ac-clean-hidden" class="tm-ac-check tm-ac-setting-toggle" role="checkbox" aria-checked="${settings.cleanHiddenChars ? 'true' : 'false'}">
+                        <span class="tm-ac-check-box" aria-hidden="true"></span>
                         <span class="tm-ac-check-copy"><span>Удалять скрытые символы</span><small>Убирает невидимые символы из пасты перед отправкой.</small></span>
-                    </label>
+                    </button>
 
                     <div id="tm-ac-7tv-settings-block">
                         <div class="tm-ac-section-title">Смайлы 7TV</div>
@@ -1678,8 +1776,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         if (data.msg) msgEl.value = data.msg.slice(0, MAX_CHARS);
         if (data.interval) intervalEl.value = data.interval;
         if (cleanHiddenCharsCheck) {
-            cleanHiddenCharsCheck.checked = settings.cleanHiddenChars !== false;
-            debugLog('settings.clean-hidden-initialized', { checked: cleanHiddenCharsCheck.checked, persistedValue: data.cleanHiddenChars });
+            cleanHiddenCharsCheck.setAttribute('aria-checked', String(settings.cleanHiddenChars !== false));
+            debugLog('settings.clean-hidden-initialized', { checked: settings.cleanHiddenChars !== false, persistedValue: data.cleanHiddenChars });
         } else {
             debugLog('settings.clean-hidden-element-missing');
         }
@@ -1713,8 +1811,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         function saveSettings() {
             const d = loadData();
-            d.cleanHiddenChars = cleanHiddenCharsCheck.checked;
-            debugLog('settings.clean-hidden-changed', { checked: cleanHiddenCharsCheck.checked });
+            d.cleanHiddenChars = cleanHiddenCharsCheck.getAttribute('aria-checked') === 'true';
+            debugLog('settings.clean-hidden-changed', { checked: d.cleanHiddenChars });
             delete d.antiSpamRandomizer;
             d.spoilerEnabled = spoilerEnabledCheck.checked;
             d.spoilerNeverReveal = spoilerNeverCheck.checked;
@@ -1723,7 +1821,17 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             updateSpoilerLock();
             updateLivePreview(msgEl.value, username);
         }
-        cleanHiddenCharsCheck.addEventListener('change', saveSettings);
+        cleanHiddenCharsCheck.addEventListener('click', () => {
+            const enabled = cleanHiddenCharsCheck.getAttribute('aria-checked') !== 'true';
+            cleanHiddenCharsCheck.setAttribute('aria-checked', String(enabled));
+            saveSettings();
+        });
+        cleanHiddenCharsCheck.addEventListener('keydown', event => {
+            if (event.key === ' ' || event.key === 'Enter') {
+                event.preventDefault();
+                cleanHiddenCharsCheck.click();
+            }
+        });
         spoilerEnabledCheck.addEventListener('change', saveSettings);
         spoilerNeverCheck.addEventListener('change', saveSettings);
         updateSpoilerLock();
@@ -1747,8 +1855,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                         const d = loadData();
                         const currentHist = getHistory();
                         const normalized = imported.filter(h => h && Array.isArray(h.variants)).map(h => {
-                            const entry = { ...h, channel: h.channel ? { ...h.channel, platform: h.channel.platform === 'kick' ? 'kick' : 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
-                            entry.pinnedIn = (entry.pinnedIn || []).map(pin => ['all', 'unknown', 'all-pastes'].includes(pin) || String(pin).includes(':') ? pin : entry.channel.platform + ':' + pin);
+                            const entry = { ...h, createdAt: Number(h.createdAt) || Date.now(), channel: h.channel ? { ...h.channel, platform: 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
+                            entry.pinnedIn = (entry.pinnedIn || []).map(pin => ['all', 'unknown', 'all-pastes'].includes(pin) || String(pin).includes(':') ? pin : 'twitch:' + pin);
                             return entry;
                         });
                         const seen = new Set(currentHist.map(getHistoryIdentity));
@@ -1820,9 +1928,13 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             updateProgress();
             clearHistoryHoldTimer = setTimeout(() => {
                 clearHistoryHoldDone = true;
+                const clearTimestamp = Date.now();
+                persistClearMarker(clearTimestamp);
                 const d = loadData();
                 d.history = [];
+                d._tmHistoryClearedAt = clearTimestamp;
                 saveData(d);
+                debugLog('history.cleared', { clearTimestamp });
                 activeHistoryIdx = -1;
                 currentFilter = 'all';
                 renderHistory();
@@ -1871,7 +1983,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             let hist = getHistory(); const ch = getChannelInfo(); const mainText = variants[0];
             const existingIdx = hist.findIndex(h => h.variants[0] === mainText && h.channel?.name === ch.name && (h.channel?.platform || 'twitch') === ch.platform);
             if (existingIdx !== -1) hist.splice(existingIdx, 1);
-            hist.unshift({ id: createHistoryId(), variants, pinnedIn: [], chars: mainText.length, channel: ch });
+            hist.unshift({ id: createHistoryId(), createdAt: Date.now(), variants, pinnedIn: [], chars: mainText.length, channel: ch });
             const d = loadData();
             d.history = hist;
             saveData(d);
