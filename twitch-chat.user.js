@@ -178,19 +178,14 @@
             });
             const mergedHistory = [];
             const seenIds = new Set();
-            const seenLegacy = new Set();
+            const seenIdentities = new Set();
             sources.forEach(source => {
                 (Array.isArray(source.history) ? source.history : []).forEach(entry => {
-                    if (entry?.id) {
-                        if (seenIds.has(entry.id)) return;
-                        seenIds.add(entry.id);
-                        mergedHistory.push(entry);
-                    } else {
-                        const identity = getHistoryIdentity(entry);
-                        if (seenLegacy.has(identity)) return;
-                        seenLegacy.add(identity);
-                        mergedHistory.push(entry);
-                    }
+                    const identity = getHistoryIdentity(entry);
+                    if (seenIds.has(entry?.id) || seenIdentities.has(identity)) return;
+                    if (entry?.id) seenIds.add(entry.id);
+                    seenIdentities.add(identity);
+                    mergedHistory.push(entry);
                 });
             });
             result.history = mergedHistory;
@@ -1855,7 +1850,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                         const d = loadData();
                         const currentHist = getHistory();
                         const normalized = imported.filter(h => h && Array.isArray(h.variants)).map(h => {
-                            const entry = { ...h, createdAt: Number(h.createdAt) || Date.now(), channel: h.channel ? { ...h.channel, platform: 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
+                            const entry = { ...h, createdAt: Date.now(), channel: h.channel ? { ...h.channel, platform: 'twitch' } : { platform: 'twitch', name: 'unknown', displayName: 'Unknown' } };
                             entry.pinnedIn = (entry.pinnedIn || []).map(pin => ['all', 'unknown', 'all-pastes'].includes(pin) || String(pin).includes(':') ? pin : 'twitch:' + pin);
                             return entry;
                         });
@@ -1982,8 +1977,16 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             if (!variants || variants.length === 0 || !variants[0].trim()) return;
             let hist = getHistory(); const ch = getChannelInfo(); const mainText = variants[0];
             const existingIdx = hist.findIndex(h => h.variants[0] === mainText && h.channel?.name === ch.name && (h.channel?.platform || 'twitch') === ch.platform);
-            if (existingIdx !== -1) hist.splice(existingIdx, 1);
-            hist.unshift({ id: createHistoryId(), createdAt: Date.now(), variants, pinnedIn: [], chars: mainText.length, channel: ch });
+            const existing = existingIdx >= 0 ? hist.splice(existingIdx, 1)[0] : null;
+            hist.unshift({
+                ...(existing || {}),
+                id: existing?.id || createHistoryId(),
+                createdAt: Number(existing?.createdAt) || Date.now(),
+                variants: existing?.variants?.length > 1 ? existing.variants : variants,
+                pinnedIn: existing?.pinnedIn || [],
+                chars: (existing?.variants?.[0] || mainText).length,
+                channel: existing?.channel || ch
+            });
             const d = loadData();
             d.history = hist;
             saveData(d);
