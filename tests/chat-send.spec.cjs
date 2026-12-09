@@ -14,7 +14,7 @@ if (testSource === source) {
 }
 
 test.beforeEach(async ({ page }) => {
-    await page.setContent('<!doctype html><html><body><div data-a-target="chat-input"><div id="editor" contenteditable="true" role="textbox"></div><div data-a-target="chat-input-placeholder">Сообщение</div></div><button type="button" data-a-target="chat-send-button">Send</button></body></html>');
+    await page.setContent('<!doctype html><html><body><div class="chat-scrollable-area__message-container" data-test-selector="chat-scrollable-area__message-container"></div><div data-a-target="chat-input"><div id="editor" data-slate-editor="true" contenteditable="true" role="textbox"></div><div data-a-target="chat-input-placeholder">Сообщение</div></div><button type="button" data-a-target="chat-send-button">Send</button></body></html>');
     await page.addScriptTag({ content: testSource });
     await page.evaluate(() => {
         const input = document.querySelector('#editor');
@@ -162,4 +162,40 @@ test('never falls back to typing into the chat input wrapper', async ({ page }) 
     expect(await page.locator('[data-a-target="chat-input"]').innerText()).toContain('Сообщение');
     expect(await page.evaluate(() => window.pasteStartContents)).toEqual([]);
     expect(await page.evaluate(() => window.sentMessages)).toEqual([]);
+});
+
+test('accepts a new matching chat message when Twitch leaves text in the composer', async ({ page }) => {
+    await page.evaluate(() => {
+        const input = document.querySelector('#editor');
+        const button = document.querySelector('[data-a-target="chat-send-button"]');
+        const messageContainer = document.querySelector('[data-test-selector="chat-scrollable-area__message-container"]');
+        input.replaceChildren = () => {};
+        button.addEventListener('click', () => {
+            const row = document.createElement('div');
+            row.setAttribute('data-test-selector', 'chat-line-message');
+            row.textContent = 'ONLY NEW MESSAGE';
+            messageContainer.appendChild(row);
+        });
+    });
+
+    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('ONLY NEW MESSAGE', 'timer'));
+
+    expect(result.ok).toBe(true);
+    expect(result.method).toContain('chat-message');
+    expect(await page.locator('#editor').innerText()).toBe('ONLY NEW MESSAGE');
+    expect(await page.evaluate(() => window.sentMessages)).toEqual(['ONLY NEW MESSAGE']);
+});
+
+test('treats whitespace-only content as an empty Twitch composer', async ({ page }) => {
+    await page.locator('#editor').evaluate(input => {
+        input.textContent = 'OLD DRAFT';
+        input.addEventListener('input', () => {
+            if (input.textContent === '') input.innerHTML = '&nbsp;';
+        });
+    });
+
+    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('WHITESPACE CHECK', 'test'));
+
+    expect(result.ok).toBe(true);
+    expect(await page.evaluate(() => window.sentMessages)).toEqual(['WHITESPACE CHECK']);
 });
