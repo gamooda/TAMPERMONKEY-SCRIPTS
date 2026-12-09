@@ -2751,7 +2751,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                             watchdogId = setTimeout(() => resolve({
                                 ok: false,
                                 restriction: { type: 'timeout', message: 'Отправка Twitch не завершилась за 12 секунд. Автоцикл остановлен для защиты от дублей.' }
-                            }), 8000);
+                            }), 12000);
                         })
                     ]);
                     if (watchdogId !== null) clearTimeout(watchdogId);
