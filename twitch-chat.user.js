@@ -494,6 +494,12 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
 #tm-autochat-panel button.tm-ac-setting-toggle[aria-checked="true"] .tm-ac-check-box::after { content: "" !important; display: block !important; width: 8px !important; height: 4px !important; border-left: 2px solid #fff !important; border-bottom: 2px solid #fff !important; transform: rotate(-45deg) translate(1px,-1px) !important; }
 .tm-ac-check-copy { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; color: #e1e1e7; font-size: 12px; font-weight: 600; line-height: 1.35; }
 .tm-ac-check-copy small { color: #858590; font-size: 11px; font-weight: 400; line-height: 1.45; }
+#tm-autochat-panel label.tm-ac-setting-checkbox { display:flex !important; align-items:flex-start !important; gap:10px !important; width:100% !important; min-height:54px !important; margin:8px 0 !important; padding:10px 11px !important; border:1px solid #2d2d35 !important; border-radius:8px !important; background:#111114 !important; color:#e1e1e7 !important; cursor:pointer !important; }
+#tm-autochat-panel .tm-ac-setting-checkbox input[type="checkbox"] { appearance:none !important; -webkit-appearance:none !important; display:block !important; flex:0 0 18px !important; width:18px !important; height:18px !important; min-width:18px !important; min-height:18px !important; margin:1px 0 0 !important; padding:0 !important; border:1px solid #777782 !important; border-radius:4px !important; background:#0e0e10 !important; box-shadow:none !important; opacity:1 !important; visibility:visible !important; cursor:pointer !important; }
+#tm-autochat-panel .tm-ac-setting-checkbox input[type="checkbox"]:checked { border-color:#9147ff !important; background:#9147ff !important; }
+#tm-autochat-panel .tm-ac-setting-checkbox input[type="checkbox"]:checked::after { content:"" !important; display:block !important; width:8px !important; height:4px !important; margin:4px 0 0 3px !important; border-left:2px solid #fff !important; border-bottom:2px solid #fff !important; transform:rotate(-45deg) !important; }
+#tm-autochat-panel .tm-ac-setting-checkbox input[type="checkbox"]:focus-visible { outline:2px solid #9147ff !important; outline-offset:2px !important; }
+#tm-autochat-panel label.tm-ac-setting-checkbox:hover { border-color:#9147ff !important; background:#17131f !important; }
 #tm-ac-spoiler-never-row.locked { opacity: .45; }
 #tm-edit-modal .tm-edit-content { width: 720px; max-width: 92vw; max-height: 86vh; height: auto; min-height: 430px; border-color: #3a3a43; }
 #tm-edit-modal .tm-edit-header { padding: 15px 18px; }
@@ -1231,76 +1237,54 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         return getEditorText(input) === target && stableSince > 0 && Date.now() - stableSince >= stableMs;
     }
     async function clearChatInput(input, source = 'auto') {
+        if (!input?.isConnected) return false;
         const before = getEditorText(input);
         input.focus({ preventScroll: true });
-        let cleared = false;
-        let after = before;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= 4; attempt++) {
             if (!input.isConnected) break;
             try {
-                selectEditorContents(input);
-                document.execCommand('selectAll', false, null);
                 selectEditorContents(input);
                 document.execCommand('delete', false, null);
             } catch (error) {
                 debugLog('input.clear.execCommand-error', { source, attempt, error: String(error?.message || error) });
             }
-            await waitMs(80);
-            after = getEditorText(input);
-            if (after.length && (input.isContentEditable || input.getAttribute('contenteditable') === 'true')) {
+            await waitMs(60);
+            if (getEditorText(input).length > 0) {
                 try {
-                    input.replaceChildren();
+                    input.textContent = '';
                     dispatchEditorInput(input, 'deleteContentBackward');
                 } catch (error) {
                     debugLog('input.clear.dom-fallback-error', { source, attempt, error: String(error?.message || error) });
                 }
-                await waitMs(80);
-                after = getEditorText(input);
             }
-            if (await waitForStableEditorText(input, '', 180, 420)) {
-                cleared = true;
-                after = '';
-                break;
+            const stableEmpty = await waitForStableEditorText(input, '', 450, 1000);
+            if (stableEmpty) {
+                await waitMs(100);
+                if (input.isConnected && getEditorText(input) === '') {
+                    debugLog('input.clear', { source, beforeLength: before.length, afterLength: 0, cleared: true, attempt, editor: getEditorInfo(input) });
+                    return true;
+                }
             }
             debugLog('input.clear.retry', { source, attempt, remainingLength: getEditorText(input).length });
         }
-        debugLog('input.clear', { source, beforeLength: before.length, afterLength: after.length, cleared, editor: getEditorInfo(input) });
-        return cleared;
+        debugLog('input.clear', { source, beforeLength: before.length, afterLength: getEditorText(input).length, cleared: false, editor: getEditorInfo(input) });
+        return false;
     }
     async function insertChatText(input, text, source = 'auto') {
         const expected = normalizeEditorText(text);
-        if (getEditorText(input).length !== 0 || !(await waitForStableEditorText(input, '', 120, 360))) {
-            const cleared = await clearChatInput(input, source + ':pre-paste');
+        if (!input?.isConnected) return { ok: false, method: 'none', message: 'Поле чата Twitch было обновлено перед вставкой.' };
+        if (getEditorText(input) !== '' || !(await waitForStableEditorText(input, '', 250, 700))) {
+            const cleared = await clearChatInput(input, source + ':pre-insert');
             if (!cleared) {
-                debugLog('input.paste-aborted-not-empty', { source, actualLength: getEditorText(input).length });
-                return { ok: false, method: 'none', message: 'Поле чата не пустое. Вставка отменена, чтобы не склеивать сообщения.' };
+                debugLog('input.insert-aborted-not-empty', { source, actualLength: getEditorText(input).length });
+                return { ok: false, method: 'none', message: 'Поле чата не удалось полностью очистить. Вставка отменена.' };
             }
         }
-        input.focus({ preventScroll: true });
-        let pasteDispatched = false;
-        try {
-            const clipboard = new DataTransfer();
-            clipboard.setData('text/plain', text);
-            const pasteEvent = new ClipboardEvent('paste', {
-                bubbles: true,
-                cancelable: true,
-                composed: true,
-                clipboardData: clipboard
-            });
-            pasteDispatched = input.dispatchEvent(pasteEvent);
-        } catch (error) {
-            debugLog('input.paste-event-error', { source, error: String(error?.message || error) });
+        if (getEditorText(input) !== '') {
+            return { ok: false, method: 'none', message: 'В поле чата остался старый текст. Вставка отменена.' };
         }
-        await waitMs(180);
-        let actual = getEditorText(input);
-        if (actual === expected) {
-            debugLog('input.paste-verified', { source, method: 'clipboard-event', length: actual.length, pasteDispatched, editor: getEditorInfo(input) });
-            return { ok: true, method: 'clipboard-event', length: actual.length };
-        }
-        debugLog('input.paste-mismatch', { source, expectedLength: expected.length, actualLength: actual.length, pasteDispatched, editor: getEditorInfo(input) });
-        const cleared = await clearChatInput(input, source + ':insert-fallback');
-        if (!cleared) return { ok: false, method: 'none', message: 'Не удалось очистить поле перед резервной вставкой.' };
         input.focus({ preventScroll: true });
+        let inserted = false;
         try {
             const selection = selectEditorContents(input);
             const range = document.createRange();
@@ -1308,18 +1292,18 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             range.collapse(false);
             selection.removeAllRanges();
             selection.addRange(range);
-            const inserted = document.execCommand('insertText', false, text);
-            await waitMs(180);
-            actual = getEditorText(input);
-            if (actual === expected) {
-                debugLog('input.insert-verified', { source, method: 'execCommand.insertText', inserted, length: actual.length, editor: getEditorInfo(input) });
-                return { ok: true, method: 'execCommand.insertText', length: actual.length };
-            }
-            debugLog('input.insert-mismatch', { source, inserted, expectedLength: expected.length, actualLength: actual.length, editor: getEditorInfo(input) });
+            inserted = document.execCommand('insertText', false, text);
         } catch (error) {
             debugLog('input.insert-error', { source, error: String(error?.message || error) });
         }
-        return { ok: false, method: 'none', message: 'Twitch не подтвердил вставку текста в поле чата.' };
+        const stableInserted = await waitForStableEditorText(input, expected, 350, 1500);
+        const actual = getEditorText(input);
+        if (stableInserted && actual === expected) {
+            debugLog('input.insert-verified', { source, method: 'execCommand.insertText', inserted, length: actual.length, editor: getEditorInfo(input) });
+            return { ok: true, method: 'execCommand.insertText', length: actual.length };
+        }
+        debugLog('input.insert-mismatch', { source, inserted, expectedLength: expected.length, actualLength: actual.length, editor: getEditorInfo(input) });
+        return { ok: false, method: 'none', message: 'Twitch не подтвердил единственную вставку текста. Повторная вставка отменена, чтобы избежать дубля.' };
     }
     async function waitForSendButton(timeoutMs = 1200) {
         const started = Date.now();
@@ -1331,13 +1315,33 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         return button;
     }
-    async function waitForInputClear(input, timeoutMs = 1800) {
+    async function waitForInputClear(input, timeoutMs = 2400, stableMs = 350) {
         const started = Date.now();
+        let stableSince = 0;
+        let stableInput = null;
         while (Date.now() - started < timeoutMs) {
-            if (getEditorText(input).length === 0) return { cleared: true, elapsedMs: Date.now() - started };
-            await waitMs(80);
+            const currentInput = findChatInput() || (input?.isConnected ? input : null);
+            if (currentInput?.isConnected && getEditorText(currentInput) === '') {
+                if (stableInput !== currentInput) {
+                    stableInput = currentInput;
+                    stableSince = Date.now();
+                }
+                if (Date.now() - stableSince >= stableMs) {
+                    return { cleared: true, elapsedMs: Date.now() - started, editorReplaced: currentInput !== input };
+                }
+            } else {
+                stableSince = 0;
+                stableInput = currentInput;
+            }
+            await waitMs(50);
         }
-        return { cleared: false, elapsedMs: Date.now() - started, remainingLength: getEditorText(input).length };
+        const currentInput = findChatInput() || (input?.isConnected ? input : null);
+        return {
+            cleared: false,
+            elapsedMs: Date.now() - started,
+            remainingLength: currentInput ? getEditorText(currentInput).length : null,
+            editorReplaced: !!currentInput && currentInput !== input
+        };
     }
     async function sendChatMessage(text, source = 'manual') {
         const started = Date.now();
@@ -1347,6 +1351,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         activeSendOperations = 1;
         isAutoSending = true;
+        let sendDispatched = false;
         debugLog('send.begin', { source, requestedLength: String(text || '').length });
         try {
             const restriction = getChatRestriction();
@@ -1379,20 +1384,13 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 return { ok: false, restriction: { type: 'sendbutton', message: 'Кнопка отправки Twitch осталась отключённой после вставки.' } };
             }
             const expectedText = normalizeEditorText(finalText);
-            let stableTextReady = await waitForStableEditorText(input, expectedText, 180, 520);
-            if (!stableTextReady) {
-                debugLog('send.pre-dispatch-text-changed', { source, expectedLength: expectedText.length, actualLength: getEditorText(input).length });
-                const retryCleared = await clearChatInput(input, source + ':pre-send-retry');
-                if (retryCleared) {
-                    const retryInsertion = await insertChatText(input, finalText, source + ':pre-send-retry');
-                    stableTextReady = retryInsertion.ok && await waitForStableEditorText(input, expectedText, 180, 520);
-                }
-            }
+            const stableTextReady = await waitForStableEditorText(input, expectedText, 350, 1100);
             if (!stableTextReady || getEditorText(input) !== expectedText) {
                 debugLog('send.aborted-text-mismatch', { source, expectedLength: expectedText.length, actualLength: getEditorText(input).length });
                 return { ok: false, restriction: { type: 'input-mismatch', message: 'Содержимое поля чата изменилось перед отправкой. Сообщение не отправлено.' } };
             }
             let sendMethod = 'enter-key';
+            sendDispatched = true;
             if (button) {
                 sendMethod = 'send-button';
                 debugLog('send.dispatch', { source, method: sendMethod, buttonText: button.innerText, editor: getEditorInfo(input) });
@@ -1402,21 +1400,26 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                 input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
             }
-            const acknowledgement = await waitForInputClear(input);
+            const acknowledgement = await waitForInputClear(input, 2400, 350);
             debugLog('send.acknowledgement', { source, method: sendMethod, ...acknowledgement, elapsedMs: Date.now() - started });
             if (!acknowledgement.cleared) {
                 return {
                     ok: false,
                     restriction: {
                         type: 'ack',
-                        message: 'Twitch не подтвердил отправку: поле ввода не очистилось. Автоотправка остановлена, чтобы избежать дубля.'
+                        message: 'Twitch не подтвердил стабильную очистку поля после отправки. Автоотправка остановлена, чтобы избежать дубля.'
                     }
                 };
             }
             return { ok: true, method: sendMethod, elapsedMs: Date.now() - started };
         } catch (error) {
-            debugLog('send.exception', { source, error: String(error?.message || error), stack: error?.stack || '' });
-            return { ok: false, restriction: { type: 'send', message: 'Ошибка отправки Twitch: ' + String(error?.message || error) } };
+            debugLog('send.exception', { source, error: String(error?.message || error), stack: error?.stack || '', sendDispatched });
+            return {
+                ok: false,
+                restriction: sendDispatched
+                    ? { type: 'ack', message: 'Результат отправки не подтверждён. Автоотправка остановлена, чтобы избежать дубля.' }
+                    : { type: 'send', message: 'Ошибка отправки Twitch: ' + String(error?.message || error) }
+            };
         } finally {
             activeSendOperations = Math.max(0, activeSendOperations - 1);
             isAutoSending = activeSendOperations > 0;
@@ -1563,10 +1566,10 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
 
                 <div class="tm-ac-tab-content" id="tm-tab-settings">
                     <div class="tm-ac-section-title">Чат</div>
-                    <button type="button" id="tm-ac-clean-hidden" class="tm-ac-check tm-ac-setting-toggle" role="checkbox" aria-checked="${settings.cleanHiddenChars ? 'true' : 'false'}">
-                        <span class="tm-ac-check-box" aria-hidden="true"></span>
+                    <label class="tm-ac-check tm-ac-setting-checkbox">
+                        <input type="checkbox" id="tm-ac-clean-hidden" ${settings.cleanHiddenChars ? 'checked' : ''}>
                         <span class="tm-ac-check-copy"><span>Удалять скрытые символы</span><small>Убирает невидимые символы из пасты перед отправкой.</small></span>
-                    </button>
+                    </label>
 
                     <div id="tm-ac-7tv-settings-block">
                         <div class="tm-ac-section-title">Смайлы 7TV</div>
@@ -1851,8 +1854,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         if (data.msg) msgEl.value = data.msg.slice(0, MAX_CHARS);
         if (data.interval) intervalEl.value = data.interval;
         if (cleanHiddenCharsCheck) {
-            cleanHiddenCharsCheck.setAttribute('aria-checked', String(settings.cleanHiddenChars !== false));
-            debugLog('settings.clean-hidden-initialized', { checked: settings.cleanHiddenChars !== false, persistedValue: data.cleanHiddenChars });
+            cleanHiddenCharsCheck.checked = settings.cleanHiddenChars !== false;
+            debugLog('settings.clean-hidden-initialized', { checked: cleanHiddenCharsCheck.checked, persistedValue: data.cleanHiddenChars });
         } else {
             debugLog('settings.clean-hidden-element-missing');
         }
@@ -1886,7 +1889,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         function saveSettings() {
             const d = loadData();
-            d.cleanHiddenChars = cleanHiddenCharsCheck.getAttribute('aria-checked') === 'true';
+            d.cleanHiddenChars = cleanHiddenCharsCheck.checked;
             debugLog('settings.clean-hidden-changed', { checked: d.cleanHiddenChars });
             delete d.antiSpamRandomizer;
             d.spoilerEnabled = spoilerEnabledCheck.checked;
@@ -1896,11 +1899,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             updateSpoilerLock();
             updateLivePreview(msgEl.value, username);
         }
-        cleanHiddenCharsCheck.addEventListener('click', () => {
-            const enabled = cleanHiddenCharsCheck.getAttribute('aria-checked') !== 'true';
-            cleanHiddenCharsCheck.setAttribute('aria-checked', String(enabled));
-            saveSettings();
-        });
+        cleanHiddenCharsCheck.addEventListener('change', saveSettings);
         spoilerEnabledCheck.addEventListener('change', saveSettings);
         spoilerNeverCheck.addEventListener('change', saveSettings);
         updateSpoilerLock();
@@ -2751,7 +2750,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                         new Promise(resolve => {
                             watchdogId = setTimeout(() => resolve({
                                 ok: false,
-                                restriction: { type: 'timeout', message: 'Отправка Twitch не завершилась за 8 секунд. Автоцикл остановлен для защиты от дублей.' }
+                                restriction: { type: 'timeout', message: 'Отправка Twitch не завершилась за 12 секунд. Автоцикл остановлен для защиты от дублей.' }
                             }), 8000);
                         })
                     ]);
