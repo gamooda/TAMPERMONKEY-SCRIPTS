@@ -1455,6 +1455,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 debugLog('send.aborted-text-mismatch', { source, expectedLength: expectedText.length, actualLength: getEditorText(input).length });
                 return { ok: false, restriction: { type: 'input-mismatch', message: 'Содержимое поля чата изменилось перед отправкой. Сообщение не отправлено.' } };
             }
+            const currentUsername = getCurrentUsername();
+            const previousMessages = snapshotChatMessageNodes(expectedText, currentUsername);
             let sendMethod = 'enter-key';
             sendDispatched = true;
             if (button) {
@@ -1466,8 +1468,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                 input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
             }
-            const currentUsername = getCurrentUsername();
-            const previousMessages = snapshotChatMessageNodes(expectedText, currentUsername);
             const acknowledgement = await waitForInputClear(input, 6500, 350, expectedText, previousMessages, currentUsername);
             debugLog('send.acknowledgement', { source, method: sendMethod, ...acknowledgement, elapsedMs: Date.now() - started });
             if (!acknowledgement.cleared) {
