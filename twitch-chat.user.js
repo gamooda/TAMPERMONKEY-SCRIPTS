@@ -1207,10 +1207,10 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         return normalizeEditorText(value);
     }
     function isEditorEmpty(input) {
-        return getEditorText(input).replace(/[\\s\\u200B\\u200C\\u2060\\uFEFF]/g, '') === '';
+        return getEditorText(input).replace(/[\s\u200B\u200C\u2060\uFEFF]/g, '') === '';
     }
     function normalizeChatMessageText(value) {
-        return String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+        return String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
     }
     function getMatchingChatMessageNodes(message, username) {
         const expected = normalizeChatMessageText(message);
