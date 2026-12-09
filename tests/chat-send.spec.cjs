@@ -23,6 +23,12 @@ test.beforeEach(async ({ page }) => {
         window.sentMessages = [];
         window.insertStartContents = [];
         window.inputSnapshots = [];
+        window.debugLogs = [];
+        const originalConsoleInfo = console.info.bind(console);
+        console.info = (...args) => {
+            window.debugLogs.push(args);
+            originalConsoleInfo(...args);
+        };
         document.execCommand = (command, ...args) => {
             if (command === 'insertText') window.insertStartContents.push(input.innerText);
             return nativeExecCommand(command, ...args);
@@ -54,22 +60,29 @@ test('clears text that reappears late before inserting', async ({ page }) => {
     await page.evaluate(() => {
         const input = document.querySelector('#editor');
         input.textContent = 'OLD DRAFT';
+        const nativeExecCommand = document.execCommand.bind(document);
         let injected = false;
-        const observer = new MutationObserver(() => {
-            if (!injected && input.innerText === '') {
+        document.execCommand = (command, ...args) => {
+            const result = nativeExecCommand(command, ...args);
+            if (command === 'delete' && !injected) {
                 injected = true;
                 setTimeout(() => {
-                    input.textContent = 'LATE OLD TEXT';
-                    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+                    if (input.innerText === '') {
+                        input.textContent = 'LATE OLD TEXT';
+                        input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+                    }
                 }, 140);
             }
-        });
-        observer.observe(input, { childList: true, subtree: true, characterData: true });
+            return result;
+        };
     });
 
-    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('ONLY NEW TEXT', 'test'));
+    const execution = await page.evaluate(async () => {
+        const result = await window.__tmTestApi.sendChatMessage('ONLY NEW TEXT', 'test');
+        return { result, debugLogs: window.debugLogs };
+    });
 
-    expect(result.ok).toBe(true);
+    expect(execution.result.ok, JSON.stringify(execution)).toBe(true);
     expect(await page.evaluate(() => window.insertStartContents.map(value => value.trim()))).toEqual(['']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['ONLY NEW TEXT']);
 });
