@@ -194,8 +194,17 @@ test('treats whitespace-only content as an empty Twitch composer', async ({ page
         });
     });
 
-    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('WHITESPACE CHECK', 'test'));
+    const execution = await page.evaluate(async () => {
+        const result = await window.__tmTestApi.sendChatMessage('WHITESPACE CHECK', 'test');
+        return {
+            result,
+            logs: window.debugLogs,
+            pasted: window.pasteStartContents,
+            sent: window.sentMessages,
+            editorText: document.querySelector('#editor').innerText
+        };
+    });
 
-    expect(result.ok).toBe(true);
-    expect(await page.evaluate(() => window.sentMessages)).toEqual(['WHITESPACE CHECK']);
+    expect(execution.result.ok, JSON.stringify(execution)).toBe(true);
+    expect(execution.sent).toEqual(['WHITESPACE CHECK']);
 });
