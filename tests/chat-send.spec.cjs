@@ -173,17 +173,17 @@ test('accepts a new matching chat message when Twitch leaves text in the compose
         button.addEventListener('click', () => {
             const row = document.createElement('div');
             row.setAttribute('data-test-selector', 'chat-line-message');
-            row.textContent = 'ONLY NEW MESSAGE';
+            row.innerHTML = 'KEKW <img alt="TeaTime" src="emote.png">';
             messageContainer.appendChild(row);
         });
     });
 
-    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('ONLY NEW MESSAGE', 'timer'));
+    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('KEKW TeaTime', 'timer'));
 
     expect(result.ok).toBe(true);
     expect(result.method).toContain('chat-message');
-    expect(await page.locator('#editor').innerText()).toBe('ONLY NEW MESSAGE');
-    expect(await page.evaluate(() => window.sentMessages)).toEqual(['ONLY NEW MESSAGE']);
+    expect(await page.locator('#editor').innerText()).toBe('KEKW TeaTime');
+    expect(await page.evaluate(() => window.sentMessages)).toEqual(['KEKW TeaTime']);
 });
 
 test('treats whitespace-only content as an empty Twitch composer', async ({ page }) => {
