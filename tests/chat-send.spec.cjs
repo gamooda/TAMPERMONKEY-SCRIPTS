@@ -14,14 +14,14 @@ if (testSource === source) {
 }
 
 test.beforeEach(async ({ page }) => {
-    await page.setContent('<!doctype html><html><body><div data-a-target="chat-input"><div id="editor" contenteditable="true" role="textbox"></div></div><button type="button" data-a-target="chat-send-button">Send</button></body></html>');
+    await page.setContent('<!doctype html><html><body><div data-a-target="chat-input"><div id="editor" contenteditable="true" role="textbox"></div><div data-a-target="chat-input-placeholder">Сообщение</div></div><button type="button" data-a-target="chat-send-button">Send</button></body></html>');
     await page.addScriptTag({ content: testSource });
     await page.evaluate(() => {
         const input = document.querySelector('#editor');
         const button = document.querySelector('[data-a-target="chat-send-button"]');
         const nativeExecCommand = document.execCommand.bind(document);
         window.sentMessages = [];
-        window.insertStartContents = [];
+        window.pasteStartContents = [];
         window.inputSnapshots = [];
         window.debugLogs = [];
         const originalConsoleInfo = console.info.bind(console);
@@ -29,10 +29,12 @@ test.beforeEach(async ({ page }) => {
             window.debugLogs.push(args);
             originalConsoleInfo(...args);
         };
-        document.execCommand = (command, ...args) => {
-            if (command === 'insertText') window.insertStartContents.push(input.innerText);
-            return nativeExecCommand(command, ...args);
-        };
+        document.execCommand = (command, ...args) => nativeExecCommand(command, ...args);
+        input.addEventListener('paste', event => {
+            window.pasteStartContents.push(input.innerText);
+            event.preventDefault();
+            nativeExecCommand('insertText', false, event.clipboardData.getData('text/plain'));
+        });
         input.addEventListener('input', () => {
             window.inputSnapshots.push(input.innerText);
         });
@@ -52,7 +54,7 @@ test('clears an existing draft before inserting and sends only the new text', as
     const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('NEW MESSAGE', 'test'));
 
     expect(result.ok).toBe(true);
-    expect(await page.evaluate(() => window.insertStartContents.map(value => value.trim()))).toEqual(['']);
+    expect(await page.evaluate(() => window.pasteStartContents.map(value => value.trim()))).toEqual(['']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['NEW MESSAGE']);
 });
 
@@ -83,7 +85,7 @@ test('clears text that reappears late before inserting', async ({ page }) => {
     });
 
     expect(execution.result.ok, JSON.stringify(execution)).toBe(true);
-    expect(await page.evaluate(() => window.insertStartContents.map(value => value.trim()))).toEqual(['']);
+    expect(await page.evaluate(() => window.pasteStartContents.map(value => value.trim()))).toEqual(['']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['ONLY NEW TEXT']);
 });
 
@@ -102,7 +104,7 @@ test('does not insert or send when the composer cannot be cleared', async ({ pag
 
     expect(result.ok).toBe(false);
     expect(result.restriction.type).toBe('input-clear');
-    expect(await page.evaluate(() => window.insertStartContents)).toEqual([]);
+    expect(await page.evaluate(() => window.pasteStartContents)).toEqual([]);
     expect(await page.evaluate(() => window.sentMessages)).toEqual([]);
 });
 
@@ -128,7 +130,7 @@ test('supports consecutive sends without carrying text from the previous send', 
 
     expect(results.first.ok).toBe(true);
     expect(results.second.ok).toBe(true);
-    expect(await page.evaluate(() => window.insertStartContents.map(value => value.trim()))).toEqual(['', '']);
+    expect(await page.evaluate(() => window.pasteStartContents.map(value => value.trim()))).toEqual(['', '']);
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['FIRST MESSAGE', 'SECOND MESSAGE']);
 });
 
@@ -148,4 +150,16 @@ test('stops safely when Twitch restores old text after dispatching a send', asyn
     expect(result.ok).toBe(false);
     expect(result.restriction.type).toBe('ack');
     expect(await page.evaluate(() => window.sentMessages)).toEqual(['SEND ONCE']);
+});
+
+test('never falls back to typing into the chat input wrapper', async ({ page }) => {
+    await page.locator('#editor').evaluate(editor => editor.remove());
+
+    const result = await page.evaluate(() => window.__tmTestApi.sendChatMessage('MUST NOT OVERLAP PLACEHOLDER', 'test'));
+
+    expect(result.ok).toBe(false);
+    expect(result.restriction.type).toBe('noinput');
+    expect(await page.locator('[data-a-target="chat-input"]').innerText()).toContain('Сообщение');
+    expect(await page.evaluate(() => window.pasteStartContents)).toEqual([]);
+    expect(await page.evaluate(() => window.sentMessages)).toEqual([]);
 });
