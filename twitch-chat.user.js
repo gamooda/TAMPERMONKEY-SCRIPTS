@@ -1331,7 +1331,6 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             const selection = selectEditorContents(input);
             const range = document.createRange();
             range.selectNodeContents(input);
-            range.collapse(false);
             selection.removeAllRanges();
             selection.addRange(range);
             const clipboard = new DataTransfer();
