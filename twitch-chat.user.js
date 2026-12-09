@@ -1276,7 +1276,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         let stableSince = 0;
         while (Date.now() - started < timeoutMs) {
             if (!input?.isConnected) return false;
-            if (getEditorText(input) === target) {
+            const matches = target === '' ? isEditorEmpty(input) : getEditorText(input) === target;
+            if (matches) {
                 if (!stableSince) stableSince = Date.now();
                 if (Date.now() - stableSince >= stableMs) return true;
             } else {
@@ -1284,7 +1285,8 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             }
             await waitMs(40);
         }
-        return getEditorText(input) === target && stableSince > 0 && Date.now() - stableSince >= stableMs;
+        const matches = target === '' ? isEditorEmpty(input) : getEditorText(input) === target;
+        return matches && stableSince > 0 && Date.now() - stableSince >= stableMs;
     }
     async function clearChatInput(input, source = 'auto') {
         if (!input?.isConnected || findChatInput() !== input) return false;
@@ -1304,7 +1306,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             }
             if (await waitForStableEditorText(input, '', 500, 1100)) {
                 await waitMs(180);
-                if (input.isConnected && findChatInput() === input && getEditorText(input) === '') {
+                if (input.isConnected && findChatInput() === input && isEditorEmpty(input)) {
                     debugLog('input.clear', { source, beforeLength: before.length, afterLength: 0, cleared: true, attempt, editor: getEditorInfo(input) });
                     return true;
                 }
@@ -1317,11 +1319,11 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     async function insertChatText(input, text, source = 'auto') {
         const expected = normalizeEditorText(text);
         if (!input?.isConnected || findChatInput() !== input) return { ok: false, method: 'none', message: 'Поле ввода Twitch изменилось. Вставка отменена.' };
-        if (getEditorText(input) !== '' || !(await waitForStableEditorText(input, '', 300, 800))) {
+        if (!isEditorEmpty(input) || !(await waitForStableEditorText(input, '', 300, 800))) {
             const cleared = await clearChatInput(input, source + ':pre-insert');
             if (!cleared) return { ok: false, method: 'none', message: 'Поле чата не удалось полностью очистить. Вставка отменена.' };
         }
-        if (findChatInput() !== input || getEditorText(input) !== '') {
+        if (findChatInput() !== input || !isEditorEmpty(input)) {
             return { ok: false, method: 'none', message: 'В поле чата остался старый текст. Вставка отменена.' };
         }
         input.focus({ preventScroll: true });
