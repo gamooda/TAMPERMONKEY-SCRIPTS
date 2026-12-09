@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.13
+// @version      13.14
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -1074,13 +1074,18 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
             const rect = element.getBoundingClientRect();
             return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
         };
-        const candidates = Array.from(root.querySelectorAll('[contenteditable="true"], textarea, input[type="text"], [role="textbox"]'))
+        const candidates = Array.from(root.querySelectorAll('[data-slate-editor="true"], [contenteditable="true"], textarea, input[type="text"], [role="textbox"]'))
             .filter(element => visible(element) && (element.isContentEditable || element.tagName === 'TEXTAREA' || element.tagName === 'INPUT'));
-        if (root.matches('[contenteditable="true"], textarea, input[type="text"]') && visible(root)) candidates.unshift(root);
-        const editable = candidates.filter(element => element.isContentEditable || element.tagName === 'TEXTAREA' || element.tagName === 'INPUT');
+        if (root.matches('[data-slate-editor="true"], [contenteditable="true"], textarea, input[type="text"]') && visible(root)) candidates.unshift(root);
+        const editable = [...new Set(candidates)];
+        const active = editable.find(element => element === document.activeElement || element.contains(document.activeElement));
+        if (active) return active;
         editable.sort((a, b) => {
-            const aDepth = a.querySelectorAll('[contenteditable="true"]').length;
-            const bDepth = b.querySelectorAll('[contenteditable="true"]').length;
+            const aSlate = a.matches('[data-slate-editor="true"]') ? 1 : 0;
+            const bSlate = b.matches('[data-slate-editor="true"]') ? 1 : 0;
+            if (aSlate !== bSlate) return bSlate - aSlate;
+            const aDepth = a.querySelectorAll('[contenteditable="true"], [data-slate-editor="true"]').length;
+            const bDepth = b.querySelectorAll('[contenteditable="true"], [data-slate-editor="true"]').length;
             if (aDepth !== bDepth) return aDepth - bDepth;
             const aRect = a.getBoundingClientRect();
             const bRect = b.getBoundingClientRect();
@@ -1200,6 +1205,32 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         if (!input) return '';
         const value = typeof input.value === 'string' ? input.value : (input.innerText ?? input.textContent ?? '');
         return normalizeEditorText(value);
+    }
+    function isEditorEmpty(input) {
+        return getEditorText(input).replace(/[\\s\\u200B\\u200C\\u2060\\uFEFF]/g, '') === '';
+    }
+    function normalizeChatMessageText(value) {
+        return String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+    }
+    function getMatchingChatMessageNodes(message, username) {
+        const expected = normalizeChatMessageText(message);
+        if (!expected) return [];
+        const container = document.querySelector('[data-test-selector="chat-scrollable-area__message-container"]') ||
+            document.querySelector('.chat-scrollable-area__message-container');
+        if (!container) return [];
+        const nodes = Array.from(container.querySelectorAll('[data-test-selector="chat-line-message"], [data-a-target="chat-line-message"], .chat-line__message'));
+        const login = String(username || '').trim().toLowerCase();
+        return nodes.filter(node => {
+            const actual = normalizeChatMessageText(node.innerText || node.textContent || '');
+            if (!actual.includes(expected)) return false;
+            if (!login) return true;
+            const author = node.querySelector('[data-a-target="chat-message-username"], [data-test-selector="chat-line-message-username"], .chat-author__display-name, .chat-line__username');
+            if (!author) return true;
+            return String(author.textContent || '').trim().replace(/^@/, '').toLowerCase() === login;
+        });
+    }
+    function snapshotChatMessageNodes(message, username) {
+        return new Set(getMatchingChatMessageNodes(message, username));
     }
     function getEditorInfo(input) {
         if (!input) return null;
@@ -1333,32 +1364,49 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         }
         return button;
     }
-    async function waitForInputClear(input, timeoutMs = 2400, stableMs = 350) {
+    async function waitForInputClear(input, timeoutMs = 6500, stableMs = 350, expectedText = '', previousMessages = new Set(), username = '') {
         const started = Date.now();
         let stableSince = 0;
         let stableInput = null;
         while (Date.now() - started < timeoutMs) {
             const currentInput = findChatInput() || (input?.isConnected ? input : null);
-            if (currentInput?.isConnected && getEditorText(currentInput) === '') {
+            const matchingMessages = expectedText ? getMatchingChatMessageNodes(expectedText, username) : [];
+            if (matchingMessages.some(node => !previousMessages.has(node))) {
+                return {
+                    cleared: true,
+                    method: 'chat-message',
+                    elapsedMs: Date.now() - started,
+                    editorReplaced: !!currentInput && currentInput !== input
+                };
+            }
+            if (currentInput?.isConnected && isEditorEmpty(currentInput)) {
                 if (stableInput !== currentInput) {
                     stableInput = currentInput;
                     stableSince = Date.now();
                 }
                 if (Date.now() - stableSince >= stableMs) {
-                    return { cleared: true, elapsedMs: Date.now() - started, editorReplaced: currentInput !== input };
+                    return {
+                        cleared: true,
+                        method: 'input-clear',
+                        elapsedMs: Date.now() - started,
+                        editorReplaced: currentInput !== input
+                    };
                 }
             } else {
                 stableSince = 0;
                 stableInput = currentInput;
             }
-            await waitMs(50);
+            await waitMs(60);
         }
         const currentInput = findChatInput() || (input?.isConnected ? input : null);
+        const matchingMessages = expectedText ? getMatchingChatMessageNodes(expectedText, username) : [];
         return {
             cleared: false,
+            method: 'none',
             elapsedMs: Date.now() - started,
             remainingLength: currentInput ? getEditorText(currentInput).length : null,
-            editorReplaced: !!currentInput && currentInput !== input
+            editorReplaced: !!currentInput && currentInput !== input,
+            matchingMessages: matchingMessages.length
         };
     }
     async function sendChatMessage(text, source = 'manual') {
@@ -1418,18 +1466,20 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
                 input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                 input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
             }
-            const acknowledgement = await waitForInputClear(input, 2400, 350);
+            const currentUsername = getCurrentUsername();
+            const previousMessages = snapshotChatMessageNodes(expectedText, currentUsername);
+            const acknowledgement = await waitForInputClear(input, 6500, 350, expectedText, previousMessages, currentUsername);
             debugLog('send.acknowledgement', { source, method: sendMethod, ...acknowledgement, elapsedMs: Date.now() - started });
             if (!acknowledgement.cleared) {
                 return {
                     ok: false,
                     restriction: {
                         type: 'ack',
-                        message: 'Twitch не подтвердил стабильную очистку поля после отправки. Автоотправка остановлена, чтобы избежать дубля.'
+                        message: 'Twitch не подтвердил отправку: сообщение не появилось в чате и поле ввода не очистилось. Автоотправка остановлена, чтобы избежать дубля.'
                     }
                 };
             }
-            return { ok: true, method: sendMethod, elapsedMs: Date.now() - started };
+            return { ok: true, method: sendMethod + ':' + acknowledgement.method, elapsedMs: Date.now() - started };
         } catch (error) {
             debugLog('send.exception', { source, error: String(error?.message || error), stack: error?.stack || '', sendDispatched });
             return {
