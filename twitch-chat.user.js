@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         StreamChat Assistant
 // @namespace    twitch-panels-telegram-spoiler
-// @version      13.15
+// @version      13.16
 // @description  Twitch chat automation, message history and native emote picker
 // @updateURL    https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
 // @downloadURL  https://raw.githubusercontent.com/gamooda/TAMPERMONKEY-SCRIPTS/main/twitch-chat.user.js
@@ -1212,6 +1212,14 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
     function normalizeChatMessageText(value) {
         return String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
     }
+    function getChatMessageText(node) {
+        const copy = node.cloneNode(true);
+        copy.querySelectorAll('img').forEach(image => {
+            const label = image.getAttribute('alt') || image.getAttribute('data-emote-name') || image.getAttribute('title') || '';
+            image.replaceWith(document.createTextNode(label ? ' ' + label + ' ' : ' '));
+        });
+        return normalizeChatMessageText(copy.textContent || node.innerText || node.textContent || '');
+    }
     function getMatchingChatMessageNodes(message, username) {
         const expected = normalizeChatMessageText(message);
         if (!expected) return [];
@@ -1221,7 +1229,7 @@ body.tm-spoiler-never-reveal .tm-spoiler-target .tm-spoiler-img { filter: blur(2
         const nodes = Array.from(container.querySelectorAll('[data-test-selector="chat-line-message"], [data-a-target="chat-line-message"], .chat-line__message'));
         const login = String(username || '').trim().toLowerCase();
         return nodes.filter(node => {
-            const actual = normalizeChatMessageText(node.innerText || node.textContent || '');
+            const actual = getChatMessageText(node);
             if (!actual.includes(expected)) return false;
             if (!login) return true;
             const author = node.querySelector('[data-a-target="chat-message-username"], [data-test-selector="chat-line-message-username"], .chat-author__display-name, .chat-line__username');
